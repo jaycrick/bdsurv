@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-11-30
+
+### Changed
+
+- No code changes: documentation-only release.
+- The hazard lists in `README.md` and `docs/contour_process.md` now include `CubicHazard`, `LogisticHazard` and `SumHazard`.
+  They also say that `QuadraticHazard` and `CubicHazard` invert by closed form refined by Newton, with a Brent fallback.
+- `docs/splitting.md` and `docs/contour_conditioned.md` now say that a `Hazard` is accepted as a rate.
+- `docs/hazards.md` is now in the site's Methods menu.
+- `benchmarks/simulator_speed.qmd` has a wording fix for the linear-rate cost and links to `benchmarks/hazard_families.qmd`.
+
 ## [0.9.0] - 2026-11-26
 
 ### Added
