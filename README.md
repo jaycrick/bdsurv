@@ -2,6 +2,8 @@
 
 [![Python 3.13+](https://img.shields.io/badge/python-3.13+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![codecov](https://codecov.io/gh/jaycrick/bdsurv/graph/badge.svg)](https://codecov.io/gh/jaycrick/bdsurv)
+[![git3moji](https://img.shields.io/badge/git3moji-%E2%9A%A1%EF%B8%8F%F0%9F%90%9B%F0%9F%93%BA%F0%9F%91%AE%F0%9F%94%A4-fffad8.svg?style=flat-square)](https://robinpokorny.github.io/git3moji/)
 
 Simulation of linear birth-death processes, with a focus on survival-conditioned
 processes.
@@ -99,13 +101,13 @@ constant-rate cases, `benchmarks/arley_comparison.qmd`.
 bdsurv is not on PyPI yet. Install a tagged release from GitHub:
 
 ```sh
-pip install "bdsurv @ git+https://github.com/jaycrick/bdsurv@v0.9.1"
+pip install "bdsurv @ git+https://github.com/jaycrick/bdsurv@v0.9.2"
 ```
 
 or, in a uv project, add it as a dependency pinned to the tag:
 
 ```sh
-uv add "bdsurv @ git+https://github.com/jaycrick/bdsurv" --tag v0.9.1
+uv add "bdsurv @ git+https://github.com/jaycrick/bdsurv" --tag v0.9.2
 ```
 
 For development:
