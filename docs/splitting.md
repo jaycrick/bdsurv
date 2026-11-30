@@ -4,7 +4,8 @@
 
 This document describes the multilevel-splitting simulator in
 `src/bdsurv/splitting.py`, which samples trajectories of a birth-death process
-(finite, non-negative rates, floats or piecewise constant / linear rate objects)
+(finite, non-negative rates, floats, piecewise constant / linear rate objects,
+or a `Hazard`, see `docs/hazards.md`)
 that survive to time `T`. It keeps the
 particles alive at `T` and does not estimate the survival probability.
 Multilevel splitting goes back to Kahn and Harris (1951), and its RESTART variant
@@ -135,6 +136,7 @@ elsewhere. Parent-child lineage across enrichment steps is recorded in
 piecewise-constant or piecewise-linear rate objects, as well as for floats.
 Two ingredients change; the levels, replicates, enrichment and restarts are
 shared with the constant-rate code.
+A `Hazard` is also accepted as a rate (see `docs/hazards.md`).
 
 - **Survival probability.** For one individual at time 0,
   $\Pr(Z_t > 0) = 1 / (1 + I(t))$ (Kendall (1948)), where $Z_t$ is the number

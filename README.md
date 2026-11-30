@@ -25,10 +25,12 @@ Rate objects must share one end time, which is the terminal time `T`, so
 `terminal_time` is required when both rates are floats and otherwise may be
 omitted.
 A rate can also be a `Hazard`: `PowerHazard` (with `PowerHazard.weibull` and `PowerHazard.rayleigh`),
-`GompertzHazard`, `LogLogisticHazard`, `LomaxHazard`, `QuadraticHazard`, `CubicHazard`, or a `PiecewiseHazard`
-that composes them over epochs in local time.
-Event times are drawn by exact left-truncated inversion of the cumulative hazard, in closed form where
-one exists and by Brent's method otherwise (`docs/hazards.md`).
+`GompertzHazard`, `LogLogisticHazard`, `LomaxHazard`, `QuadraticHazard`, `CubicHazard`,
+`LogisticHazard` (with `LogisticHazard.with_floor` for a floor plus a logistic), a `SumHazard` of hazards,
+or a `PiecewiseHazard` that composes them over epochs in local time.
+Event times are drawn by exact left-truncated inversion of the cumulative hazard: in closed form where one exists,
+by a closed form refined by Newton's method (with a Brent fallback) for `QuadraticHazard` and `CubicHazard`,
+and by Brent's method for hazards without either (`docs/hazards.md`).
 A parametric hazard does not fix an end time, so `terminal_time` is required unless a `PiecewiseHazard`
 or a rate object supplies it; `sample_residual_lifetimes` samples a `Hazard` directly.
 `ConstantRateLike` and `LinearRateLike` are the protocols any object with the

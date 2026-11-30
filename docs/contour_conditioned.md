@@ -11,6 +11,7 @@
 
 Rates are floats (then `terminal_time` is required) or piecewise constant /
 linear rate-likes on $[0, T]$.
+A rate may also be a `Hazard` (see `docs/hazards.md`).
 Write $\Lambda(t) = \int_0^t \lambda$, $M(t) = \int_0^t \mu$,
 $\Gamma = \Lambda - M$ and $I(t) = \int_0^t \mu(s) e^{-\Gamma(s)}\,ds$.
 The survival probability of the process to time $t$, from one individual, is

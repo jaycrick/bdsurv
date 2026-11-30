@@ -23,6 +23,7 @@ so compare methods within one render rather than across renders.
    (exact) against multilevel splitting (approximate).
 2. **Forward simulation** --- the Gillespie simulator, the JIT-compiled
    lifespan-at-birth simulator, and the inverse-CDF simulator for linear rates.
+   The per-event sampling cost of `Hazard` families is in [hazard_families.qmd](hazard_families.qmd).
 3. **Era-conditioned sampling** --- the multilevel-splitting / sequential-ABC
    sampler over several epochs.
 
@@ -137,7 +138,8 @@ compared directly.
 The JIT-compiled simulator is timed twice: the first call includes compilation,
 the later calls reuse the compiled kernel.
 The linear-rate simulator is given zero-slope rates here, which is the constant
-process; its cost per event is higher because it inverts a quadratic hazard.
+process; its cost per event is higher because it solves a quadratic in the cumulative hazard
+(the stable root for a linear hazard).
 The Gillespie and linear-rate simulators draw random numbers in the same order,
 so with equal seeds they produce identical populations here.
 The JIT kernel scans fixed-size buffers of length `max_population` at every
