@@ -213,7 +213,7 @@ chart
   needs 8–15 scalar evaluations of the cumulative hazard per root.
 - **Sigmoid families without a closed-form inverse were not shipped.** Tanh with a negative
   floor and arctan cost 180–220 µs per call through Brent. A tanh step with a non-negative
-  floor is a floor plus a logistic (`docs/hazards.md`).
+  floor is a floor plus a logistic ([hazards](../docs/hazards.md)).
 - **Caveats.** These are timings from one machine. Ratios carry over to other machines
   better than absolute times do, and repeated runs differed by up to about 30% on
   loop-bound paths.

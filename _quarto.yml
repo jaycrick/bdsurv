@@ -35,6 +35,8 @@ website:
             file: docs/contour_process.md
           - text: "Contour process given population or ages"
             file: docs/contour_conditioned.md
+          - text: "Hazard families"
+            file: docs/hazards.md
           - text: "Multilevel splitting"
             file: docs/splitting.md
           - text: "Lifespan-at-birth engine"
