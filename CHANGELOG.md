@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-03
+
+### Added
+
+- Disasters in the remaining conditioned simulators: `SplittingConfig.disasters` (binomial kill at each disaster in `simulate_survival_splitting`), and `disasters=` in `simulate_contour_given_population`, `simulate_contour_given_ages`, `sample_conditioned_survival_process` and `sample_conditioned_survival_per_posterior`.
+  The contour spine weights given ages use the extinction odds with the disaster atoms, and the direction rule uses the growth with them.
+- `disasters=` in `select_level_times_for_band`, `compute_level_replicates`, `default_max_restarts`, `log_mean_cumulative_individuals` and `log_mean_cumulative_individuals_curve`.
+
+### Changed
+
+- With disasters the splitting level grid has a level at every disaster time, and an interval ending at one is judged by its survival ratio up to the disaster; bisecting across the drop in survival used to pile levels next to it, down to floating-point resolution.
+- `simulate_contour_given_survival` accepts an identically zero death rate when a disaster has a positive probability.
+- `advance_with_disasters` calls `on_event` after each disaster, so splitting traces record the drop.
+
 ## [0.10.0] - 2026-12-03
 
 ### Added

@@ -207,3 +207,7 @@ parameter and return-value reference.
 - Kendall (1948): the survival probability $1 / (1 + I(t))$.
 
 The full entries are in [`docs/references.md`](references.md).
+
+## Disasters
+
+Disasters (`SplittingConfig.disasters`) and their effect on the level grid are described in `disasters.md`, section "Splitting".

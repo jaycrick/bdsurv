@@ -88,9 +88,9 @@ The three functions that take per-epoch arrays require strictly positive rates.
 
 Disasters (`Disasters(times, probabilities)`: at each time every individual
 alive dies independently with the given probability) are accepted by
-`simulate_birth_death`, `simulate_birth_death_lifespans(_arrays)`,
-`simulate_contour_given_survival` and `log_survival_probability`
-(`docs/disasters.md`).
+every simulator (`disasters=`, or `SplittingConfig.disasters`) and by
+`log_survival_probability`, `log_mean_cumulative_individuals(_curve)` and the
+splitting level, replicate and restart helpers (`docs/disasters.md`).
 
 The runtime dependencies are `numpy`, `scipy`, `pandas` and `jax`.
 `import bdsurv` enables JAX 64-bit mode and defaults `JAX_PLATFORMS` to `cpu`.
@@ -107,13 +107,13 @@ constant-rate cases, `benchmarks/arley_comparison.qmd`.
 bdsurv is not on PyPI yet. Install a tagged release from GitHub:
 
 ```sh
-pip install "bdsurv @ git+https://github.com/jaycrick/bdsurv@v0.10.0"
+pip install "bdsurv @ git+https://github.com/jaycrick/bdsurv@v0.10.1"
 ```
 
 or, in a uv project, add it as a dependency pinned to the tag:
 
 ```sh
-uv add "bdsurv @ git+https://github.com/jaycrick/bdsurv" --tag v0.10.0
+uv add "bdsurv @ git+https://github.com/jaycrick/bdsurv" --tag v0.10.1
 ```
 
 For development:

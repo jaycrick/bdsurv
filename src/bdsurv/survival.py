@@ -12,7 +12,7 @@ import math
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from bdsurv._hazard import cumulative, log_integral_curve
+from bdsurv._hazard import cumulative, log_integral, log_integral_curve
 from bdsurv._hazard import (
     log_mean_cumulative_individuals as _log_mean_cumulative_individuals,
 )
@@ -30,42 +30,109 @@ __all__ = [
 ]
 
 
-def _log_survival_with_disasters(
+def _log_scaled_integral_curve(  # internal helper
+    weight: ResolvedRate,
     birth: ResolvedRate,
     death: ResolvedRate,
-    t: float,
+    times: NDArray[np.float64],
     disasters: Disasters,
-) -> float:
-    r"""Return $-\ln(1 + I(t))$ with the disasters at or before ``t`` included.
+    *,
+    sign: float,
+) -> NDArray[np.float64]:
+    r"""Return $\ln \int_0^t w e^{\mathrm{sign}\,\Gamma}$ with disaster steps.
 
-    With $\theta_k = 1 - p_k$ and $\Gamma_c$ the continuous part of $\Gamma$,
-    $e^{-\Gamma}$ gains a factor $1 / \theta_k$ at each disaster $t_k$, and the
-    atom of $\mu$ at $t_k$ adds $(p_k / \theta_k) e^{-\Gamma(t_k^-)}$ to $I$
-    (``docs/disasters.md``, section "Survival probability").
+    Here $\Gamma = \Gamma_c + \sum_{t_k \le s} \ln\theta_k$, $\theta_k = 1 - p_k$,
+    with $\Gamma_c$ the continuous part.
+    For ``weight=death`` and ``sign=-1`` (the extinction odds $I$) the atom of
+    $\mu$ at each $t_k$ adds $(p_k / \theta_k) e^{-\Gamma(t_k^-)}$
+    (``docs/disasters.md``, section "Survival probability"); for ``sign=+1``
+    there is no atom.
+    ``times`` is sorted, unique and non-negative; each value includes the
+    disasters at or before its time.
     """
-    hits = [(tk, pk) for tk, pk in disasters if tk <= t]
-    edges = np.array(sorted({*(tk for tk, _ in hits), t}), dtype=np.float64)
-    log_i_cont = log_integral_curve(death, birth, death, edges, sign=-1.0)
-    terms: list[float] = []
-    log_scale = 0.0  # -sum of log(theta) over the disasters passed so far
-    previous = -np.inf
+    t_max = float(times[-1])
+    hits = [(tk, pk) for tk, pk in disasters if tk <= t_max]
+    edges = np.array(
+        sorted({*(tk for tk, _ in hits), *times.tolist()}), dtype=np.float64
+    )
+    log_cont = log_integral_curve(weight, birth, death, edges, sign=sign)
     hit_times = dict(hits)
-    for edge, log_cum in zip(edges.tolist(), log_i_cont.tolist(), strict=True):
+    wanted = set(times.tolist())
+    values: dict[float, float] = {}
+    total = -np.inf
+    log_scale = 0.0  # sign * sum of log(theta) over the disasters passed so far
+    previous = -np.inf
+    with_atoms = sign < 0.0
+    for edge, log_cum in zip(edges.tolist(), log_cont.tolist(), strict=True):
         # The continuous integral over (previous edge, edge], scaled.
         if log_cum > previous:
             piece = log_cum + math.log1p(-math.exp(previous - log_cum))
-            terms.append(log_scale + piece)
+            total = float(np.logaddexp(total, log_scale + piece))
         previous = log_cum
-        if edge in hit_times:
-            p_k = hit_times[edge]
-            if p_k > 0.0:
+        p_k = hit_times.get(edge, 0.0)
+        if p_k > 0.0:
+            if with_atoms:
                 gamma_c = float(cumulative(birth, edge)) - float(
                     cumulative(death, edge)
                 )
-                terms.append(log_scale + math.log(p_k) - math.log1p(-p_k) - gamma_c)
-                log_scale -= math.log1p(-p_k)
-    log_i = float(np.logaddexp.reduce(np.array(terms))) if terms else -np.inf
-    return -float(np.logaddexp(0.0, log_i))
+                atom = log_scale + math.log(p_k) - math.log1p(-p_k) - gamma_c
+                total = float(np.logaddexp(total, atom))
+            log_scale += sign * math.log1p(-p_k)
+        if edge in wanted:
+            values[edge] = total
+    return np.array([values[t] for t in times.tolist()], dtype=np.float64)
+
+
+def log_extinction_odds(
+    birth: ResolvedRate,
+    death: ResolvedRate,
+    t: float,
+    disasters: Disasters | None,
+) -> float:
+    r"""Return $\ln I(t)$, the extinction odds, with the disaster atoms up to ``t``.
+
+    $I(t) = \int_0^t \mu e^{-\Gamma}$ plus $(p_k / \theta_k) e^{-\Gamma(t_k^-)}$ for
+    each disaster $t_k \le t$ (``docs/disasters.md``); the survival probability
+    to ``t`` from one individual is $1 / (1 + I(t))$.
+    """
+    if disasters is None or disasters.times[0] > t:
+        return log_integral(death, birth, death, t, sign=-1.0)
+    times = np.array([t], dtype=np.float64)
+    return float(
+        _log_scaled_integral_curve(death, birth, death, times, disasters, sign=-1.0)[0]
+    )
+
+
+def log_growth(
+    birth: ResolvedRate,
+    death: ResolvedRate,
+    t: float,
+    disasters: Disasters | None,
+) -> float:
+    r"""Return $\Gamma(t) = \Lambda(t) - M(t) + \sum_{t_k \le t} \ln(1 - p_k)$.
+
+    $e^{\Gamma(t)}$ is the mean population at ``t`` from one individual.
+    """
+    gamma = float(cumulative(birth, t)) - float(cumulative(death, t))
+    if disasters is not None:
+        gamma += disasters.log_survival_between(-math.inf, t)
+    return gamma
+
+
+def log_survival_resolved(
+    birth: ResolvedRate,
+    death: ResolvedRate,
+    t: float,
+    disasters: Disasters | None,
+) -> float:
+    """Return ``log Pr(Z_t > 0)`` for resolved rates and checked disasters.
+
+    Without a disaster at or before ``t`` this is the disaster-free formula,
+    value for value.
+    """
+    if disasters is None or disasters.times[0] > t:
+        return _log_survival_probability(birth, death, t)
+    return -float(np.logaddexp(0.0, log_extinction_odds(birth, death, t, disasters)))
 
 
 def _resolve(
@@ -155,12 +222,9 @@ def log_survival_probability(
 
     """
     birth, death = _resolve(birth_rate, death_rate, t, terminal_time)
-    if disasters is not None:
-        horizon = terminal_time if terminal_time is not None else math.inf
-        resolved = resolve_disasters(disasters, horizon)
-        if resolved is not None and resolved.times[0] <= t:
-            return _log_survival_with_disasters(birth, death, t, resolved)
-    return _log_survival_probability(birth, death, t)
+    return log_survival_resolved(
+        birth, death, t, _resolve_for(disasters, terminal_time)
+    )
 
 
 def log_mean_cumulative_individuals(
@@ -168,6 +232,8 @@ def log_mean_cumulative_individuals(
     death_rate: RateInput,
     t: float,
     terminal_time: float | None = None,
+    *,
+    disasters: Disasters | None = None,
 ) -> float:
     r"""Return the log of the expected number of individuals ever born by ``t``.
 
@@ -200,6 +266,10 @@ def log_mean_cumulative_individuals(
         The horizon ``T``.
         When both rates are floats it defaults to ``t``; otherwise it must be
         ``None`` or equal to the end time of the rate-likes.
+    disasters
+        Disasters strictly before ``T``, or ``None``.
+        Each one at or before ``t`` multiplies $e^{\Gamma}$ after it by
+        $1 - p_k$ (``docs/disasters.md``).
 
     Returns
     -------
@@ -216,7 +286,12 @@ def log_mean_cumulative_individuals(
 
     """
     birth, death = _resolve(birth_rate, death_rate, t, terminal_time)
-    return _log_mean_cumulative_individuals(birth, death, t)
+    resolved = _resolve_for(disasters, terminal_time)
+    if resolved is None or resolved.times[0] > t:
+        return _log_mean_cumulative_individuals(birth, death, t)
+    times = np.array([t], dtype=np.float64)
+    log_int = _log_scaled_integral_curve(birth, birth, death, times, resolved, sign=1.0)
+    return float(np.logaddexp(0.0, log_int[0]))
 
 
 def log_mean_cumulative_individuals_curve(
@@ -224,6 +299,8 @@ def log_mean_cumulative_individuals_curve(
     death_rate: RateInput,
     times: ArrayLike,
     terminal_time: float | None = None,
+    *,
+    disasters: Disasters | None = None,
 ) -> NDArray[np.float64]:
     r"""Return :func:`log_mean_cumulative_individuals` at every time in ``times``.
 
@@ -253,6 +330,8 @@ def log_mean_cumulative_individuals_curve(
         The horizon ``T``.
         When both rates are floats it defaults to ``max(times)``; otherwise it
         must be ``None`` or equal to the end time of the rate-likes.
+    disasters
+        As in :func:`log_mean_cumulative_individuals`.
 
     Returns
     -------
@@ -277,5 +356,20 @@ def log_mean_cumulative_individuals_curve(
         raise ValueError(msg)
     birth, death = _resolve(birth_rate, death_rate, float(t.max()), terminal_time)
     unique, inverse = np.unique(t, return_inverse=True)
-    curve = _log_mean_cumulative_individuals_curve(birth, death, unique)
+    resolved = _resolve_for(disasters, terminal_time)
+    if resolved is None or resolved.times[0] > float(unique[-1]):
+        curve = _log_mean_cumulative_individuals_curve(birth, death, unique)
+    else:
+        log_int = _log_scaled_integral_curve(
+            birth, birth, death, unique, resolved, sign=1.0
+        )
+        curve = np.logaddexp(0.0, log_int)
     return curve[inverse]
+
+
+def _resolve_for(disasters: object, terminal_time: float | None) -> Disasters | None:
+    """Check ``disasters`` against ``terminal_time`` (any finite time when ``None``)."""
+    if disasters is None:
+        return None
+    horizon = terminal_time if terminal_time is not None else math.inf
+    return resolve_disasters(disasters, horizon)

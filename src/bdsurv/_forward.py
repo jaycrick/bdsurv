@@ -340,7 +340,8 @@ def advance_with_disasters(  # advance plus the disasters
     """Advance ``state`` to ``target_time`` like :func:`advance`, applying disasters.
 
     Each disaster with ``state.current_time < t_d <= target_time`` is applied at
-    ``t_d`` (:func:`apply_disaster`) after the process has been advanced to it.
+    ``t_d`` (:func:`apply_disaster`) after the process has been advanced to it,
+    and ``on_event`` (if given) is then called with ``t_d``.
     With ``disasters`` ``None`` this is :func:`advance`, draw for draw.
     """
     if disasters is not None:
@@ -348,6 +349,8 @@ def advance_with_disasters(  # advance plus the disasters
             if state.current_time < time <= target_time:
                 advance(state, dynamics, time, rng, on_event)
                 apply_disaster(state, probability, rng)
+                if on_event is not None:
+                    on_event(state, time)
     advance(state, dynamics, target_time, rng, on_event)
 
 

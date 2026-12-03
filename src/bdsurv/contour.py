@@ -425,20 +425,17 @@ def simulate_contour_given_survival(
     ValueError
         If a rate or ``terminal_time`` is invalid, the rate-likes differ in end
         time, ``terminal_time`` is missing or does not match the rates, the
-        death rate is identically zero, or a disaster is at or after ``T``.
+        death rate is identically zero and no disaster has ``p > 0``, or a
+        disaster is at or after ``T``.
 
     """
     birth, death, horizon = resolve_rates(birth_rate, death_rate, terminal_time)
-    if cumulative(death, horizon) <= 0.0:
-        msg = "death_rate must not be identically zero"
+    resolved = resolve_disasters(disasters, horizon)
+    killing = resolved is not None and any(p > 0.0 for p in resolved.probabilities)
+    if cumulative(death, horizon) <= 0.0 and not killing:
+        msg = "death_rate must not be identically zero (without a disaster)"
         raise ValueError(msg)
-    walker = Walker(
-        birth,
-        death,
-        horizon,
-        root_rng(random_seed, "contour"),
-        resolve_disasters(disasters, horizon),
-    )
+    walker = Walker(birth, death, horizon, root_rng(random_seed, "contour"), resolved)
     return contour_process_list_to_tree(
         _survival_contour(walker),
         birth_rate=as_rate_like(birth_rate, horizon),
