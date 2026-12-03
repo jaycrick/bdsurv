@@ -35,6 +35,7 @@ from bdsurv._hazard import (
     forward_hazard_time_split,
 )
 from bdsurv._seeding import bump, root_rng
+from bdsurv.disasters import Disasters, resolve_disasters
 from bdsurv.hazards import Hazard
 from bdsurv.rates import (
     ConstantRateLike,
@@ -65,12 +66,18 @@ class Walker:
         The time ``T``.
     rng
         Generator providing the ``Exp(1)`` draws of the jumps.
+    disasters
+        Disasters strictly before ``T``, or ``None``.
+        An upward jump (a lifespan) that passes a disaster time $t_d$ stops
+        there with probability $p_d$ (one uniform per disaster passed, in time
+        order; ``docs/disasters.md``).
     """
 
     birth: ResolvedRate
     death: ResolvedRate
     terminal_time: float
     rng: np.random.Generator
+    disasters: Disasters | None = None
 
     def _draws(self, rate: ResolvedRate) -> list[float]:
         """Draw the ``Exp(1)`` values of one step (scalar draw if one part)."""
@@ -100,8 +107,22 @@ class Walker:
             )
             if close(s, self.terminal_time):
                 s = self.terminal_time
+            if self.disasters is not None:
+                s = self._disaster_cut(self.disasters, y, s)
             if s != y:
                 return s
+
+    def _disaster_cut(self, disasters: Disasters, y: float, s: float) -> float:
+        """Return the first disaster time in ``(y, s)`` that kills, else ``s``.
+
+        The lifespan from ``y`` without disasters ends at ``s``; it passes each
+        disaster in ``(y, s)`` with probability ``1 - p_d``, independently of
+        the continuous part (``docs/disasters.md``, section "Contour").
+        """
+        for time, probability in disasters.between(y, s):
+            if probability > 0.0 and self.rng.random() < probability:
+                return time
+        return s
 
     def run(self, path: list[float], next_move: Literal["up", "down"]) -> list[float]:
         """Extend ``path`` by alternating moves until it reaches ``0`` or ``T``.
@@ -349,6 +370,8 @@ def simulate_contour_given_survival(
     death_rate: RateInput,
     terminal_time: float | None = None,
     random_seed: int | None = None,
+    *,
+    disasters: Disasters | None = None,
 ) -> SimulatedTree:
     r"""Simulate a birth-death tree conditioned to survive to ``T``, exactly.
 
@@ -367,6 +390,9 @@ def simulate_contour_given_survival(
     draw for a constant rate.
     Upward jumps are capped at $T$, and a spine excursion that reaches $T$ is
     discarded and redrawn from $T$.
+    With disasters, an upward jump that passes a disaster time $t_d$ stops
+    there with probability $p_d$; the contour then goes down from $t_d$ as
+    from any other death (``docs/disasters.md``, section "Contour").
 
     Parameters
     ----------
@@ -383,6 +409,9 @@ def simulate_contour_given_survival(
         end time of the rate-likes.
     random_seed
         Seed for reproducibility.
+    disasters
+        Disasters strictly before ``T``, or ``None`` (the default, which draws
+        exactly as without the argument).
 
     Returns
     -------
@@ -395,15 +424,21 @@ def simulate_contour_given_survival(
     ------
     ValueError
         If a rate or ``terminal_time`` is invalid, the rate-likes differ in end
-        time, ``terminal_time`` is missing or does not match the rates, or the
-        death rate is identically zero.
+        time, ``terminal_time`` is missing or does not match the rates, the
+        death rate is identically zero, or a disaster is at or after ``T``.
 
     """
     birth, death, horizon = resolve_rates(birth_rate, death_rate, terminal_time)
     if cumulative(death, horizon) <= 0.0:
         msg = "death_rate must not be identically zero"
         raise ValueError(msg)
-    walker = Walker(birth, death, horizon, root_rng(random_seed, "contour"))
+    walker = Walker(
+        birth,
+        death,
+        horizon,
+        root_rng(random_seed, "contour"),
+        resolve_disasters(disasters, horizon),
+    )
     return contour_process_list_to_tree(
         _survival_contour(walker),
         birth_rate=as_rate_like(birth_rate, horizon),

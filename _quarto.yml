@@ -43,6 +43,8 @@ website:
             file: docs/lifespans.md
           - text: "Era conditioning"
             file: docs/era_conditioning.md
+          - text: "Disasters"
+            file: docs/disasters.md
 
 format:
   html:

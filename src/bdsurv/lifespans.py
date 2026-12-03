@@ -32,6 +32,7 @@ from numpy.typing import NDArray
 
 from bdsurv._forward import retry_until_survival
 from bdsurv._seeding import jax_key, root_rng
+from bdsurv.disasters import Disasters, resolve_disasters
 from bdsurv.rates import PiecewiseConstant, epoch_rates
 from bdsurv.tree import SimulatedTree, build_records
 
@@ -94,12 +95,14 @@ class LoopState(NamedTuple):
     n_alive_at_birth_buf: jax.Array  # int32 [max_population]: n_alive before birth
 
 
-def sample_piecewise_exponential_death_time(
+def sample_piecewise_exponential_death_time(  # noqa: PLR0913, PLR0917  # jitted kernel
     birth_time: jax.Array,
     death_rates: jax.Array,
     epoch_end_times: jax.Array,
     terminal_time: jax.Array,
     key: jax.Array,
+    disaster_times: jax.Array | None = None,
+    disaster_probabilities: jax.Array | None = None,
 ) -> jax.Array:
     """Sample one individual's death time under piecewise-constant hazard.
 
@@ -111,6 +114,13 @@ def sample_piecewise_exponential_death_time(
     spent in it between the birth and the terminal time.  Returns ``jnp.inf`` when
     the total hazard over ``[birth_time, terminal_time]`` is less than ``E``
     (i.e. the individual survives to the terminal time).
+
+    With disasters (``disaster_times`` and ``disaster_probabilities``, both
+    shape ``[n_disasters]``), the individual is killed at the first disaster
+    time in ``(birth_time, death_time)`` whose uniform draw is below its
+    probability (``docs/disasters.md``, section "Lifespans").
+    This is an atom of mass ``-log(1 - p)`` in the cumulative hazard, drawn
+    independently of ``E``; without disasters the draws are unchanged.
 
     JIT-safe: implemented as a ``lax.scan`` over the static epoch count.
 
@@ -163,7 +173,22 @@ def sample_piecewise_exponential_death_time(
         xs,
     )
     # Survives to terminal time → return inf sentinel
-    return jnp.where(found, death_time, jnp.inf)
+    continuous = jnp.where(found, death_time, jnp.inf)
+    if disaster_times is None or disaster_probabilities is None:
+        return continuous
+    if disaster_times.shape[0] == 0:
+        return continuous
+    # One uniform per disaster from the key left after E: the lifespan passes
+    # the disaster at t_d with probability 1 - p_d (docs/disasters.md).
+    u = jax.random.uniform(key, shape=disaster_times.shape, dtype=jnp.float64)
+    kills = (
+        (disaster_times > birth_time)
+        & (disaster_times < terminal_time)
+        & (disaster_times < continuous)
+        & (u < disaster_probabilities)
+    )
+    first_kill = jnp.min(jnp.where(kills, disaster_times, jnp.inf))
+    return jnp.minimum(continuous, first_kill)
 
 
 @functools.partial(jax.jit, static_argnums=(3,))
@@ -172,11 +197,14 @@ def initial_state(
     epoch_end_times: jax.Array,
     key: jax.Array,
     max_population: int,
+    disaster_times: jax.Array | None = None,
+    disaster_probabilities: jax.Array | None = None,
 ) -> LoopState:
     """Return the state with one root individual born at time 0.
 
     The root's death time is sampled over the full hazard
-    (``death_rates`` on ``epoch_end_times``; the last entry is the terminal time).
+    (``death_rates`` on ``epoch_end_times``; the last entry is the terminal time),
+    disasters included.
     Jitted with ``max_population`` static, like :func:`advance_era`.
     """
     key, k_root_death = jax.random.split(key)
@@ -186,6 +214,8 @@ def initial_state(
         epoch_end_times=epoch_end_times,
         terminal_time=epoch_end_times[-1],
         key=k_root_death,
+        disaster_times=disaster_times,
+        disaster_probabilities=disaster_probabilities,
     )
     return LoopState(
         key=key,
@@ -214,6 +244,8 @@ def advance_era(  # noqa: PLR0913, PLR0917  # jitted kernel with a fixed signatu
     segment_end: jax.Array,
     state: LoopState,
     max_population: int,
+    disaster_times: jax.Array | None = None,
+    disaster_probabilities: jax.Array | None = None,
 ) -> LoopState:
     """Advance the event loop from ``state.current_time`` to ``segment_end``.
 
@@ -224,6 +256,9 @@ def advance_era(  # noqa: PLR0913, PLR0917  # jitted kernel with a fixed signatu
     (``death_rates`` on ``epoch_end_times``), so survival to the terminal time
     ``epoch_end_times[-1]`` is known from the start.  An event within
     ``TIE_TOLERANCE`` of ``segment_end`` counts as the era boundary.
+    Every death time in ``(current_time, new_time]`` is removed from the count
+    alive at each step, so simultaneous deaths (a disaster) and a death on the
+    era boundary are all counted.
 
     Parameters
     ----------
@@ -242,6 +277,9 @@ def advance_era(  # noqa: PLR0913, PLR0917  # jitted kernel with a fixed signatu
         Carry-in state, from :func:`initial_state` or a previous call.
     max_population
         **Static** buffer capacity; a new value recompiles the kernel.
+    disaster_times, disaster_probabilities
+        Optional disasters, shape ``[n_disasters]``, applied to the lifespan of
+        every individual born (:func:`sample_piecewise_exponential_death_time`).
 
     Returns
     -------
@@ -296,6 +334,8 @@ def advance_era(  # noqa: PLR0913, PLR0917  # jitted kernel with a fixed signatu
             epoch_end_times=epoch_end_times,
             terminal_time=terminal_time,
             key=k_death_time,
+            disaster_times=disaster_times,
+            disaster_probabilities=disaster_probabilities,
         )
         new_insert_u = jax.random.uniform(k_insert, dtype=jnp.float64)
 
@@ -306,10 +346,18 @@ def advance_era(  # noqa: PLR0913, PLR0917  # jitted kernel with a fixed signatu
         def write(buf: jax.Array, value: jax.Array) -> jax.Array:
             return buf.at[i].set(jnp.where(can_do_birth, value, buf[i]))
 
+        # Every death in (current_time, new_time] leaves the count alive: one
+        # at an ordinary death, all of them at a disaster, and any at the era
+        # boundary (none at a birth, which comes before every death).
+        n_dying = jnp.sum(
+            (indices < s.n_born)
+            & (s.death_time_buf > s.current_time)
+            & (s.death_time_buf <= new_time)
+        ).astype(s.n_alive.dtype)
         new_n_alive = jnp.where(
             can_do_birth,
             s.n_alive + 1,
-            jnp.where(is_death, jnp.maximum(s.n_alive - 1, 0), s.n_alive),
+            jnp.maximum(s.n_alive - n_dying, 0),
         )
         return LoopState(
             key=key,
@@ -435,7 +483,7 @@ def _validated_inputs(
     return arrays
 
 
-def _run(
+def _run(  # noqa: PLR0913  # the kernel inputs plus the disasters
     birth_rates_arr: NDArray[np.float64],
     death_rates_arr: NDArray[np.float64],
     times_arr: NDArray[np.float64],
@@ -443,6 +491,7 @@ def _run(
     max_population: int,
     *,
     caller: str,
+    disasters: Disasters | None = None,
 ) -> LoopState:
     """Run the event loop through every epoch and return the final state.
 
@@ -455,8 +504,14 @@ def _run(
     birth_rates_jax = jnp.array(birth_rates_arr, dtype=jnp.float64)
     death_rates_jax = jnp.array(death_rates_arr, dtype=jnp.float64)
     times_jax = jnp.array(times_arr, dtype=jnp.float64)
+    d_times = d_probs = None
+    if disasters is not None:
+        d_times = jnp.array(disasters.times, dtype=jnp.float64)
+        d_probs = jnp.array(disasters.probabilities, dtype=jnp.float64)
 
-    state = initial_state(death_rates_jax, times_jax, key, max_population)
+    state = initial_state(
+        death_rates_jax, times_jax, key, max_population, d_times, d_probs
+    )
     for k in range(len(times_arr)):
         state = advance_era(
             birth_rates_jax[k],
@@ -466,6 +521,8 @@ def _run(
             times_jax[k],
             state,
             max_population,
+            d_times,
+            d_probs,
         )
     if bool(state.overflow):
         msg = (
@@ -483,6 +540,7 @@ def simulate_birth_death_lifespans_arrays(
     random_seed: int | None = None,
     *,
     max_population: int = 200_000,
+    disasters: Disasters | None = None,
 ) -> LifespanSimulationArrays:
     """Simulate a birth-death process and return raw per-individual arrays.
 
@@ -514,6 +572,10 @@ def simulate_birth_death_lifespans_arrays(
         Maximum number of individuals that can be born.
         Raises ``RuntimeError`` on overflow.  Recompiles the JIT kernel
         whenever a new value is first used.
+    disasters
+        Disasters strictly before the terminal time, or ``None``: each
+        individual alive at $t_d$ dies there with probability $p_d$
+        (``docs/disasters.md``).
 
     Returns
     -------
@@ -527,7 +589,7 @@ def simulate_birth_death_lifespans_arrays(
     ValueError
         If the arguments have incompatible lengths, a rate is not finite and
         positive, the times are not finite, positive and strictly increasing,
-        or ``max_population < 1``.
+        ``max_population < 1``, or a disaster is at or after the terminal time.
     RuntimeError
         If the simulated population exceeds ``max_population``.
 
@@ -535,6 +597,7 @@ def simulate_birth_death_lifespans_arrays(
     birth_rates_arr, death_rates_arr, times_arr = _validated_inputs(
         birth_rates, death_rates, times, max_population
     )
+    resolved_disasters = resolve_disasters(disasters, float(times_arr[-1]))
     key = jax_key(root_rng(random_seed, "seeding"))
     final_state = _run(
         birth_rates_arr,
@@ -543,6 +606,7 @@ def simulate_birth_death_lifespans_arrays(
         key,
         max_population,
         caller="simulate_birth_death_lifespans_arrays",
+        disasters=resolved_disasters,
     )
 
     n_born = int(final_state.n_born)
@@ -567,6 +631,7 @@ def simulate_birth_death_lifespans(  # noqa: PLR0913  # public signature
     ensure_non_extinct: bool = False,
     max_retries: int = 100,
     max_population: int = 200_000,
+    disasters: Disasters | None = None,
 ) -> SimulatedTree:
     """Simulate a birth-death process using the lifespan-at-birth algorithm.
 
@@ -605,6 +670,9 @@ def simulate_birth_death_lifespans(  # noqa: PLR0913  # public signature
     max_population
         Maximum total individuals that may be born; passed
         to the JIT core as a static buffer size.
+    disasters
+        Disasters strictly before the terminal time, or ``None``
+        (``docs/disasters.md``).
 
     Returns
     -------
@@ -615,7 +683,8 @@ def simulate_birth_death_lifespans(  # noqa: PLR0913  # public signature
     ------
     ValueError
         On invalid inputs (lengths, rates that are not finite and positive,
-        times that are not finite, positive and strictly increasing).
+        times that are not finite, positive and strictly increasing, a
+        disaster at or after the terminal time).
     RuntimeError
         If ``ensure_non_extinct=True`` and all retries produce an extinct
         population, or if ``max_population`` is exceeded.
@@ -625,6 +694,7 @@ def simulate_birth_death_lifespans(  # noqa: PLR0913  # public signature
         birth_rates, death_rates, times, max_population
     )
     terminal_time = float(times_arr[-1])
+    resolved_disasters = resolve_disasters(disasters, terminal_time)
     rng = root_rng(random_seed, "seeding")
 
     def attempt() -> SimulatedTree | None:
@@ -635,6 +705,7 @@ def simulate_birth_death_lifespans(  # noqa: PLR0913  # public signature
             jax_key(rng),
             max_population,
             caller="simulate_birth_death_lifespans",
+            disasters=resolved_disasters,
         )
         n_born = int(final_state.n_born)
         death_times = np.asarray(final_state.death_time_buf[:n_born])

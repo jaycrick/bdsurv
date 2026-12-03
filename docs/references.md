@@ -30,3 +30,11 @@ These are the works the methods in `bdsurv` rest on, with the modules and docs p
 - Arley, N. (1943). *On the Theory of Stochastic Processes and Their Application to the Theory of Cosmic Radiation*. Copenhagen: Gads.
 
   Used in: `docs/contour_conditioned.md`; `README.md` (through the pointer to this page).
+
+- Brockwell, P. J., Gani, J. and Resnick, S. I. (1982). Birth, immigration and catastrophe processes. *Advances in Applied Probability* 14(4), 709-731.
+
+  Used in: `disasters.py`; `docs/disasters.md`.
+
+- Stadler, T. (2011). Simulating trees with a fixed number of extant species. *Systematic Biology* 60(5), 676-684.
+
+  Used in: `disasters.py`; `docs/disasters.md`.

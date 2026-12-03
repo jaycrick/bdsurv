@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-03
+
+### Added
+
+- `Disasters(times, probabilities)` (`bdsurv.disasters`, exported from `bdsurv`): fixed times at which each individual alive dies independently with a given probability (binomial catastrophes; `docs/disasters.md`).
+- `disasters=` keyword in `simulate_birth_death` (binomial kill at each disaster time), `simulate_birth_death_lifespans` and `simulate_birth_death_lifespans_arrays` (an atom in each lifespan), `simulate_contour_given_survival` (an upward jump stops at a disaster with its probability) and `log_survival_probability`.
+  With `disasters=None` the seeded output is unchanged.
+
+### Fixed
+
+- `lifespans.advance_era` removes every death in each step from the count alive, so simultaneous deaths and a death on an era boundary are counted (previously only one death per step, and none on a boundary).
+
 ## [0.9.2] - 2026-12-01
 
 ### Changed

@@ -55,6 +55,12 @@ individuals ever born by a given time, the root included;
 ``log_mean_cumulative_individuals_curve`` evaluates it at many times in one pass.
 ``count_draws`` counts the random draws a block of code makes.
 
+``Disasters`` are fixed times at which each individual alive dies independently
+with a given probability (see ``docs/disasters.md``).
+``simulate_birth_death``, ``simulate_birth_death_lifespans(_arrays)``,
+``simulate_contour_given_survival`` and ``log_survival_probability`` accept them;
+the splitting, era-conditioned and population- or age-conditioned methods do not.
+
 The methods rest on published work; see ``docs/references.md``.
 
 Side effects of ``import bdsurv``.
@@ -85,6 +91,7 @@ from bdsurv.contour_conditioned import (  # noqa: E402
     simulate_contour_given_ages,
     simulate_contour_given_population,
 )
+from bdsurv.disasters import Disasters  # noqa: E402
 from bdsurv.era_conditioning import (  # noqa: E402
     ConditionedSurvivalResult,
     EraConditioningDiagnostic,
@@ -145,6 +152,7 @@ __all__ = [
     "ConditionedTrajectory",
     "ConstantRateLike",
     "CubicHazard",
+    "Disasters",
     "DrawCounts",
     "EraConditioningDiagnostic",
     "GompertzHazard",

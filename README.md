@@ -86,11 +86,17 @@ and `sample_conditioned_survival_per_posterior` runs the era-conditioned
 sampler once per posterior draw.
 The three functions that take per-epoch arrays require strictly positive rates.
 
+Disasters (`Disasters(times, probabilities)`: at each time every individual
+alive dies independently with the given probability) are accepted by
+`simulate_birth_death`, `simulate_birth_death_lifespans(_arrays)`,
+`simulate_contour_given_survival` and `log_survival_probability`
+(`docs/disasters.md`).
+
 The runtime dependencies are `numpy`, `scipy`, `pandas` and `jax`.
 `import bdsurv` enables JAX 64-bit mode and defaults `JAX_PLATFORMS` to `cpu`.
 
 See `docs/` for the mathematical derivation of each method:
-`contour_process.md`, `splitting.md`, `hazards.md`, `lifespans.md` and `era_conditioning.md`.
+`contour_process.md`, `splitting.md`, `hazards.md`, `lifespans.md`, `era_conditioning.md` and `disasters.md`.
 The works the methods rest on are listed in `docs/references.md`.
 Wall-clock comparisons are in `benchmarks/simulator_speed.qmd`,
 `benchmarks/method_comparison.qmd` and, for Arley processes matched to the
@@ -101,13 +107,13 @@ constant-rate cases, `benchmarks/arley_comparison.qmd`.
 bdsurv is not on PyPI yet. Install a tagged release from GitHub:
 
 ```sh
-pip install "bdsurv @ git+https://github.com/jaycrick/bdsurv@v0.9.2"
+pip install "bdsurv @ git+https://github.com/jaycrick/bdsurv@v0.10.0"
 ```
 
 or, in a uv project, add it as a dependency pinned to the tag:
 
 ```sh
-uv add "bdsurv @ git+https://github.com/jaycrick/bdsurv" --tag v0.9.2
+uv add "bdsurv @ git+https://github.com/jaycrick/bdsurv" --tag v0.10.0
 ```
 
 For development:
