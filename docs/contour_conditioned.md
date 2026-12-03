@@ -162,3 +162,7 @@ objects (a float rate as a one-epoch `PiecewiseConstant`).
   linearly in time, $\mu(t) = m t$, called an Arley process here.
 
 The full entries are in [`docs/references.md`](references.md).
+
+## Disasters
+
+Disasters, the spine weights and the direction rule with them are described in `disasters.md`, section "Conditioned contours".

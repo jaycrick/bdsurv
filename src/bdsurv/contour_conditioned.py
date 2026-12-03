@@ -23,7 +23,7 @@ from typing import Literal
 
 import numpy as np
 
-from bdsurv._hazard import close, cumulative, log_integral, log_survival_probability
+from bdsurv._hazard import close, cumulative
 from bdsurv._seeding import root_rng
 from bdsurv.contour import (
     Walker,
@@ -31,7 +31,9 @@ from bdsurv.contour import (
     join_pieces,
     sample_until,
 )
+from bdsurv.disasters import Disasters, resolve_disasters
 from bdsurv.rates import RateInput, ResolvedRate, as_rate_like, resolve_rates
+from bdsurv.survival import log_extinction_odds, log_growth, log_survival_resolved
 from bdsurv.tree import SimulatedTree
 
 Direction = Literal["auto", "top", "bottom"]
@@ -41,23 +43,32 @@ _END_PIECES = 2
 
 
 def _log_survival_pair(
-    birth: ResolvedRate, death: ResolvedRate, terminal_time: float
+    birth: ResolvedRate,
+    death: ResolvedRate,
+    terminal_time: float,
+    disasters: Disasters | None = None,
 ) -> tuple[float, float]:
-    """Return ``(log_S_fwd, log_S_rev)``, the log survival probabilities to ``T``.
+    r"""Return ``(log_S_fwd, log_S_rev)``, the log survival probabilities to ``T``.
 
     ``log_S_fwd`` is for the given rates and ``log_S_rev`` for the time-reversed
     rates ``(mu(T - t), lambda(T - t))``, using ``S_rev = S_fwd * exp(-Gamma(T))``
     with ``Gamma(T)`` the integral of ``lambda - mu`` over ``[0, T]``
     (``docs/contour_conditioned.md``, section "Direction rule").
+    With disasters both include the atoms: $\Gamma(T)$ gains $\ln(1 - p_d)$ per
+    disaster (``docs/disasters.md``, section "Conditioned contours").
     """
-    log_s_fwd = log_survival_probability(birth, death, terminal_time)
-    # Gamma(T) = Lambda(T) - M(T), the integrals of the birth and death rates.
-    growth = float(cumulative(birth, terminal_time) - cumulative(death, terminal_time))
+    log_s_fwd = log_survival_resolved(birth, death, terminal_time, disasters)
+    # Gamma(T) = Lambda(T) - M(T) + sum log(1 - p_d).
+    growth = log_growth(birth, death, terminal_time, disasters)
     return log_s_fwd, log_s_fwd - growth
 
 
 def _prefer_top(
-    birth: ResolvedRate, death: ResolvedRate, terminal_time: float, direction: Direction
+    birth: ResolvedRate,
+    death: ResolvedRate,
+    terminal_time: float,
+    direction: Direction,
+    disasters: Disasters | None = None,
 ) -> bool:
     """Return whether to generate the end pieces from the top (``T``) end."""
     if direction not in _DIRECTIONS:
@@ -65,7 +76,7 @@ def _prefer_top(
         raise ValueError(msg)
     if direction != "auto":
         return direction == "top"
-    log_s_fwd, log_s_rev = _log_survival_pair(birth, death, terminal_time)
+    log_s_fwd, log_s_rev = _log_survival_pair(birth, death, terminal_time, disasters)
     # S_rev > S_fwd exactly when Gamma(T) < 0 (docs/contour_conditioned.md,
     # section "Direction rule").
     return log_s_rev > log_s_fwd
@@ -106,7 +117,7 @@ def _population_contour(
     return contour
 
 
-def simulate_contour_given_population(
+def simulate_contour_given_population(  # noqa: PLR0913  # public signature
     birth_rate: RateInput,
     death_rate: RateInput,
     n_alive: int,
@@ -114,6 +125,7 @@ def simulate_contour_given_population(
     random_seed: int | None = None,
     *,
     direction: Direction = "auto",
+    disasters: Disasters | None = None,
 ) -> SimulatedTree:
     r"""Simulate a birth-death tree conditioned on ``n_alive`` individuals at ``T``.
 
@@ -141,6 +153,12 @@ def simulate_contour_given_population(
     direction
         ``"auto"`` chooses the end of the end pieces; ``"top"`` or ``"bottom"``
         force it. All give the same distribution. Keyword-only.
+    disasters
+        Disasters strictly before ``T``, or ``None``. Keyword-only.
+        Every lifespan (an upward jump of the contour, in any piece, including
+        pieces walked from ``T`` and reversed) that passes $t_d$ stops there
+        with probability $p_d$ (``docs/disasters.md``, section
+        "Conditioned contours").
 
     Returns
     -------
@@ -161,11 +179,12 @@ def simulate_contour_given_population(
         msg = "n_alive must be at least 1"
         raise ValueError(msg)
     birth, death, horizon = resolve_rates(birth_rate, death_rate, terminal_time)
-    prefer_top = _prefer_top(birth, death, horizon, direction)
+    resolved = resolve_disasters(disasters, horizon)
+    prefer_top = _prefer_top(birth, death, horizon, direction, resolved)
     if n_alive > 1 and cumulative(birth, horizon) <= 0.0:
         msg = "birth_rate must not be identically zero when n_alive > 1"
         raise ValueError(msg)
-    walker = Walker(birth, death, horizon, root_rng(random_seed, "contour"))
+    walker = Walker(birth, death, horizon, root_rng(random_seed, "contour"), resolved)
     contour = _population_contour(walker, n_alive, prefer_top=prefer_top)
     return contour_process_list_to_tree(
         contour,
@@ -184,6 +203,7 @@ def _log_spine_weights(
     death: ResolvedRate,
     terminal_time: float,
     ages: Sequence[float],
+    disasters: Disasters | None = None,
 ) -> np.ndarray:
     r"""Return $\ln w_i$ with $w_i = (I(T) - I(b_i)) / (1 + I(b_i))$, $b_i = T - a_i$.
 
@@ -192,16 +212,18 @@ def _log_spine_weights(
     $\Gamma(s) = \int_0^s (\lambda - \mu)$; ``-inf`` entries are allowed.
     The weights are those of ``docs/contour_conditioned.md``, section "ALG2:
     given ages" (bullet "Spine choice").
+    With disasters $I$ includes the atom $(p_d / \theta_d) e^{-\Gamma(t_d^-)}$
+    of each $t_d \le t$ (``docs/disasters.md``, section "Conditioned contours").
     """
     # log_i_t = ln I(T) and log_i_b = ln I(b); ln(I(T) - I(b)) is computed as
     # ln I(T) + ln(1 - I(b) / I(T)) (docs/contour_conditioned.md, section
     # "ALG2: given ages").
-    log_i_t = log_integral(death, birth, death, terminal_time, sign=-1.0)
+    log_i_t = log_extinction_odds(birth, death, terminal_time, disasters)
     out = np.full(len(ages), -np.inf)
     if log_i_t == -np.inf:
         return out
     for i, b in enumerate(_spine_levels(ages, terminal_time)):
-        log_i_b = log_integral(death, birth, death, b, sign=-1.0)
+        log_i_b = log_extinction_odds(birth, death, b, disasters)
         with np.errstate(divide="ignore"):
             log_num = log_i_t + np.log(-np.expm1(min(log_i_b - log_i_t, 0.0)))
         out[i] = log_num - np.logaddexp(0.0, log_i_b)
@@ -242,7 +264,9 @@ def _choose_spine(
     forced = [i for i, b in enumerate(levels) if b == 0.0]
     if forced:
         return forced[0]
-    log_w = _log_spine_weights(walker.birth, walker.death, walker.terminal_time, ages)
+    log_w = _log_spine_weights(
+        walker.birth, walker.death, walker.terminal_time, ages, walker.disasters
+    )
     if not np.any(np.isfinite(log_w)):
         msg = "all spine weights are zero"
         raise ValueError(msg)
@@ -340,6 +364,7 @@ def simulate_contour_given_ages(  # noqa: PLR0913  # public signature
     *,
     spine_index: int | None = None,
     direction: Direction = "auto",
+    disasters: Disasters | None = None,
 ) -> SimulatedTree:
     r"""Simulate a birth-death tree whose survivors at ``T`` have the given ``ages``.
 
@@ -369,6 +394,10 @@ def simulate_contour_given_ages(  # noqa: PLR0913  # public signature
     direction
         ``"auto"`` chooses the end of the end pieces; ``"top"`` or ``"bottom"``
         force it. All give the same distribution. Keyword-only.
+    disasters
+        Disasters strictly before ``T``, or ``None``; as in
+        :func:`simulate_contour_given_population`, and the spine weights use
+        $I$ with the disaster atoms. Keyword-only.
 
     Returns
     -------
@@ -387,7 +416,8 @@ def simulate_contour_given_ages(  # noqa: PLR0913  # public signature
 
     """
     birth, death, horizon = resolve_rates(birth_rate, death_rate, terminal_time)
-    prefer_top = _prefer_top(birth, death, horizon, direction)
+    resolved = resolve_disasters(disasters, horizon)
+    prefer_top = _prefer_top(birth, death, horizon, direction, resolved)
     age_list = [float(a) for a in ages]
     if not age_list:
         msg = "ages must not be empty"
@@ -411,11 +441,13 @@ def simulate_contour_given_ages(  # noqa: PLR0913  # public signature
         raise ValueError(msg)
     if spine_index is not None and not at_top:
         # A spine born after 0 needs a death below T; otherwise no piece exists.
-        log_w = _log_spine_weights(birth, death, horizon, [age_list[spine_index]])
+        log_w = _log_spine_weights(
+            birth, death, horizon, [age_list[spine_index]], resolved
+        )
         if not np.isfinite(log_w[0]):
             msg = "the age at spine_index has zero spine weight"
             raise ValueError(msg)
-    walker = Walker(birth, death, horizon, root_rng(random_seed, "contour"))
+    walker = Walker(birth, death, horizon, root_rng(random_seed, "contour"), resolved)
     contour, _ = _ages_contour(walker, age_list, spine_index, prefer_top=prefer_top)
     return contour_process_list_to_tree(
         contour,

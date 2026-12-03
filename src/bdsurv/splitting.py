@@ -30,18 +30,26 @@ from typing import Any, NamedTuple
 import numpy as np
 import pandas as pd
 
-from bdsurv._forward import Dynamics, ForwardState, advance, build_dynamics
-from bdsurv._hazard import close, log_survival_probability
+from bdsurv._forward import (
+    Dynamics,
+    ForwardState,
+    advance_with_disasters,
+    build_dynamics,
+)
+from bdsurv._hazard import close
 from bdsurv._seeding import bump, root_rng, spawn
+from bdsurv.disasters import Disasters, resolve_disasters
 from bdsurv.hazards import Hazard
 from bdsurv.rates import (
     ConstantRateLike,
     LinearRateLike,
     RateInput,
+    ResolvedRate,
     as_rate_like,
     check_strictly_increasing,
     resolve_rates,
 )
+from bdsurv.survival import log_survival_resolved
 from bdsurv.tree import SimulatedTree
 
 MIN_LEVEL_TIMES = 2
@@ -108,6 +116,11 @@ class SplittingConfig:
         computed by ``default_max_restarts``.  When survival to ``T`` is likely
         (``Pr(T) > 0.5``) trees are simulated one at a time, and ``None`` means
         keep going until one survives.
+    disasters : Disasters | None, optional
+        Disasters strictly before ``T``: at each $t_d$ every individual alive
+        dies independently with probability $p_d$.
+        They enter the dynamics and the survival curve that sets the levels;
+        each $t_d$ is a level (``docs/disasters.md``, section "Splitting").
 
     """
 
@@ -121,6 +134,7 @@ class SplittingConfig:
     n_conditioned_trajectories: int | None = None
     replicates: list[int] | None = None
     max_restarts: int | None = None
+    disasters: Disasters | None = None
 
 
 @dataclass(frozen=True)
@@ -328,12 +342,57 @@ def _initial_level_count(log_pr_terminal: float) -> int:
     return max(1, round(log_pr_terminal / math.log(_TARGET_LEVEL_RATIO)))
 
 
+@dataclass(frozen=True)
+class _Curve:
+    """The survival curve ``t -> log Pr(Z_t > 0)`` and its disaster jumps.
+
+    ``log_pr`` is right-continuous: a disaster at ``t`` is included at ``t``.
+    ``jumps`` are the disaster times with ``p > 0`` and ``log_pr_left(t)`` is
+    the survival to ``t`` without a disaster at ``t``, the left limit.
+    """
+
+    log_pr: Callable[[float], float]
+    jumps: tuple[float, ...] = ()
+    log_pr_left: Callable[[float], float] | None = None
+
+    def left(self, t: float) -> float:
+        """Return ``log Pr(Z_{t^-} > 0)``."""
+        if self.log_pr_left is None or t not in self.jumps:
+            return self.log_pr(t)
+        return self.log_pr_left(t)
+
+
+def _curve_for(
+    birth: ResolvedRate, death: ResolvedRate, disasters: Disasters | None
+) -> _Curve:
+    """Return the :class:`_Curve` of resolved rates and checked disasters."""
+    if disasters is None:
+        return _Curve(lambda t: log_survival_resolved(birth, death, t, None))
+    jumps = tuple(t for t, p in disasters if p > 0.0)
+
+    def left(t: float) -> float:
+        before = [(tk, pk) for tk, pk in disasters if tk < t]
+        if not before:
+            return log_survival_resolved(birth, death, t, None)
+        times, probabilities = zip(*before, strict=True)
+        return log_survival_resolved(
+            birth, death, t, Disasters.at(list(times), list(probabilities))
+        )
+
+    return _Curve(
+        lambda t: log_survival_resolved(birth, death, t, disasters), jumps, left
+    )
+
+
 def _survival_curve(
-    birth_rate: RateInput, death_rate: RateInput, terminal_time: float | None
-) -> tuple[Callable[[float], float], float]:
-    """Return ``t -> log Pr(Z_t > 0)`` for the rates, and their horizon ``T``."""
+    birth_rate: RateInput,
+    death_rate: RateInput,
+    terminal_time: float | None,
+    disasters: object = None,
+) -> tuple[_Curve, float]:
+    """Return the survival :class:`_Curve` for the rates, and their horizon ``T``."""
     birth, death, horizon = resolve_rates(birth_rate, death_rate, terminal_time)
-    return lambda t: log_survival_probability(birth, death, t), horizon
+    return _curve_for(birth, death, resolve_disasters(disasters, horizon)), horizon
 
 
 def _grid_curve(
@@ -341,6 +400,7 @@ def _grid_curve(
     death_rate: RateInput,
     level_times: list[float] | np.ndarray,
     terminal_time: float | None,
+    disasters: object = None,
 ) -> Callable[[float], float]:
     """Return ``t -> log Pr(Z_t > 0)`` for a possibly partial level grid.
 
@@ -353,11 +413,11 @@ def _grid_curve(
         isinstance(rate, int | float) for rate in (birth_rate, death_rate)
     ):
         terminal_time = float(times[-1])
-    log_pr, horizon = _survival_curve(birth_rate, death_rate, terminal_time)
+    curve, horizon = _survival_curve(birth_rate, death_rate, terminal_time, disasters)
     if times[-1] > horizon and not np.isclose(times[-1], horizon):
         msg = f"the last of level_times ({times[-1]}) must not exceed T = {horizon}"
         raise ValueError(msg)
-    return log_pr
+    return curve.log_pr
 
 
 def select_level_times_for_band(
@@ -367,6 +427,7 @@ def select_level_times_for_band(
     terminal_time: float | None = None,
     n_levels: int | None = None,
     initial_level_times: list[float] | np.ndarray | None = None,
+    disasters: Disasters | None = None,
 ) -> np.ndarray:
     """Adjust a starting level grid so each survival ratio lies in the band.
 
@@ -384,9 +445,15 @@ def select_level_times_for_band(
        interval at the same position is examined next.  Sweeps repeat until a
        sweep removes nothing.
 
-    No time is protected in either step, so points added while refining may
-    be removed when coarsening.  Only ``0`` and ``T`` stay, so a last interval
-    whose ratio exceeds 0.5 is left as it is.
+    Only ``0``, ``T`` and the disaster times are protected, so points added
+    while refining may be removed when coarsening, and a last interval whose
+    ratio exceeds 0.5 is left as it is.
+
+    With disasters ``Pr(t)`` drops at each $t_d$.
+    Every $t_d$ is added to the starting grid and kept, and an interval ending
+    at $t_d$ is judged by its ratio up to $t_d^-$: the drop itself cannot be
+    split by adding levels, and is absorbed by the replicate count of the next
+    interval (``docs/disasters.md``, section "Splitting").
 
     Parameters
     ----------
@@ -404,6 +471,8 @@ def select_level_times_for_band(
         is given.
     initial_level_times : list[float] | np.ndarray | None, optional
         Starting grid, including ``0`` and ``T``.
+    disasters : Disasters | None, optional
+        Disasters strictly before ``T``.
 
     Returns
     -------
@@ -418,9 +487,9 @@ def select_level_times_for_band(
         the refine step exceeds ``_MAX_GRID_POINTS`` points.
 
     """
-    log_pr, horizon = _survival_curve(birth_rate, death_rate, terminal_time)
+    curve, horizon = _survival_curve(birth_rate, death_rate, terminal_time, disasters)
     return _select_level_times(
-        log_pr=log_pr,
+        curve=curve,
         terminal_time=horizon,
         n_levels=n_levels,
         initial_level_times=initial_level_times,
@@ -429,41 +498,54 @@ def select_level_times_for_band(
 
 def _select_level_times(
     *,
-    log_pr: Callable[[float], float],
+    curve: _Curve,
     terminal_time: float,
     n_levels: int | None,
     initial_level_times: list[float] | np.ndarray | None,
 ) -> np.ndarray:
-    """Implement :func:`select_level_times_for_band` for any ``log Pr(t)``."""
+    """Implement :func:`select_level_times_for_band` for any survival curve."""
     if n_levels is None and initial_level_times is None:
-        n_levels = _initial_level_count(log_pr(terminal_time))
+        n_levels = _initial_level_count(curve.log_pr(terminal_time))
     grid = _build_level_times(
         terminal_time=terminal_time,
         level_times=None if initial_level_times is None else list(initial_level_times),
         n_levels=n_levels,
     )
-    times = [float(t) for t in grid]
-    times, log_prs = _refine_grid(times, log_pr)
-    return np.asarray(_coarsen_grid(times, log_prs), dtype=np.float64)
+    jumps = [t for t in curve.jumps if 0.0 < t < terminal_time]
+    times = sorted({float(t) for t in grid} | set(jumps))
+    times, log_prs = _refine_grid(times, curve)
+    return np.asarray(_coarsen_grid(times, log_prs, curve), dtype=np.float64)
 
 
-def _refine_grid(
-    times: list[float], log_pr: Callable[[float], float]
-) -> tuple[list[float], list[float]]:
+def _interval_log_ratio(
+    times: list[float], log_prs: list[float], i: int, j: int, curve: _Curve
+) -> float:
+    """Return the log survival ratio over ``(times[i], times[j]]``.
+
+    When ``times[j]`` is a disaster time the ratio is taken up to its left
+    limit, so the drop at the disaster does not count.
+    """
+    right = curve.left(times[j]) if times[j] in curve.jumps else log_prs[j]
+    return right - log_prs[i]
+
+
+def _refine_grid(times: list[float], curve: _Curve) -> tuple[list[float], list[float]]:
     """Bisect intervals whose ratio is below the band until none is."""
     # Ratio r_i = Pr(t_i) / Pr(t_{i-1}), so log r_i = log_prs[i] - log_prs[i - 1];
     # the band is [e^-2, 0.5] (docs/splitting.md, section "Level-grid selection").
-    log_prs = [log_pr(t) for t in times]
+    # An interval ending at a disaster is judged up to its left limit
+    # (docs/disasters.md, section "Splitting").
+    log_prs = [curve.log_pr(t) for t in times]
     while True:
         new_times = [times[0]]
         new_log_prs = [log_prs[0]]
         changed = False
         for i in range(1, len(times)):
-            if log_prs[i] - log_prs[i - 1] < _LOG_BAND_LOWER:
+            if _interval_log_ratio(times, log_prs, i - 1, i, curve) < _LOG_BAND_LOWER:
                 mid = 0.5 * (times[i - 1] + times[i])
                 if times[i - 1] < mid < times[i]:
                     new_times.append(mid)
-                    new_log_prs.append(log_pr(mid))
+                    new_log_prs.append(curve.log_pr(mid))
                     changed = True
             new_times.append(times[i])
             new_log_prs.append(log_prs[i])
@@ -475,19 +557,28 @@ def _refine_grid(
             return times, log_prs
 
 
-def _coarsen_grid(times: list[float], log_prs: list[float]) -> list[float]:
+def _coarsen_grid(
+    times: list[float], log_prs: list[float], curve: _Curve
+) -> list[float]:
     """Drop points whose ratio is too large while the merged ratio stays in band."""
     # r_i > 0.5 is too large; removing t_i merges two intervals into one with
     # ratio Pr(t_{i+1}) / Pr(t_{i-1}), kept if it is at least e^-2
-    # (docs/splitting.md, section "Level-grid selection").
+    # (docs/splitting.md, section "Level-grid selection").  Disaster times stay,
+    # and ratios up to one are taken up to its left limit (docs/disasters.md).
     changed = True
     while changed:
         changed = False
         i = 1
         while i < len(times) - 1:  # interior points only: 0 and T stay
-            too_large = log_prs[i] - log_prs[i - 1] > _LOG_BAND_UPPER
-            merged_in_band = log_prs[i + 1] - log_prs[i - 1] >= _LOG_BAND_LOWER
-            if too_large and merged_in_band:
+            protected = times[i] in curve.jumps
+            too_large = (
+                _interval_log_ratio(times, log_prs, i - 1, i, curve) > _LOG_BAND_UPPER
+            )
+            merged_in_band = (
+                _interval_log_ratio(times, log_prs, i - 1, i + 1, curve)
+                >= _LOG_BAND_LOWER
+            )
+            if not protected and too_large and merged_in_band:
                 del times[i], log_prs[i]
                 changed = True  # re-examine the new interval at position i
             else:
@@ -501,6 +592,7 @@ def compute_level_replicates(
     death_rate: RateInput,
     level_times: list[float] | np.ndarray,
     terminal_time: float | None = None,
+    disasters: Disasters | None = None,
 ) -> np.ndarray:
     """Return the replicate count ``R_i`` for each level interval.
 
@@ -521,6 +613,9 @@ def compute_level_replicates(
         Terminal time T.  For float rates it defaults to the last level time;
         otherwise ``None`` or equal to the end time of the rate-likes.
         The last level time may be short of T but not beyond it.
+    disasters : Disasters | None, optional
+        Disasters strictly before ``T``; ``Pr(t)`` includes those at or
+        before ``t``.
 
     Returns
     -------
@@ -535,7 +630,7 @@ def compute_level_replicates(
         ``R_i`` would be astronomically large (a grid far outside the band).
 
     """
-    log_pr = _grid_curve(birth_rate, death_rate, level_times, terminal_time)
+    log_pr = _grid_curve(birth_rate, death_rate, level_times, terminal_time, disasters)
     return _level_replicates(log_pr=log_pr, level_times=level_times)
 
 
@@ -565,7 +660,7 @@ def _level_replicates(
     return replicates
 
 
-def default_max_restarts(
+def default_max_restarts(  # noqa: PLR0913  # public signature
     *,
     birth_rate: RateInput,
     death_rate: RateInput,
@@ -573,6 +668,7 @@ def default_max_restarts(
     replicates: list[int] | np.ndarray,
     terminal_time: float | None = None,
     target_success: float = DEFAULT_RESTART_SUCCESS_PROBABILITY,
+    disasters: Disasters | None = None,
 ) -> int:
     """Return the number of attempts so that at least one succeeds w.p. ``target``.
 
@@ -607,6 +703,8 @@ def default_max_restarts(
         The last level time may be short of T but not beyond it.
     target_success : float, optional
         Required probability that at least one attempt survives.
+    disasters : Disasters | None, optional
+        Disasters strictly before ``T``, as in ``compute_level_replicates``.
 
     Returns
     -------
@@ -622,7 +720,7 @@ def default_max_restarts(
         ``target_success`` is outside ``(0, 1)``.
 
     """
-    log_pr = _grid_curve(birth_rate, death_rate, level_times, terminal_time)
+    log_pr = _grid_curve(birth_rate, death_rate, level_times, terminal_time, disasters)
     return _max_restarts(
         log_pr=log_pr,
         level_times=level_times,
@@ -691,14 +789,22 @@ def _append_trace_point(
 
 
 def _advance_particle(
-    particle: _ParticleState, dynamics: Dynamics, target_time: float
+    particle: _ParticleState,
+    dynamics: Dynamics,
+    target_time: float,
+    disasters: Disasters | None,
 ) -> None:
-    """Advance a particle to ``target_time``, tracing its population."""
-    advance(
+    """Advance a particle to ``target_time``, tracing its population.
+
+    Disasters in ``(current time, target_time]`` are applied, so a level at a
+    disaster time sees the population after the kill.
+    """
+    advance_with_disasters(
         particle.forward,
         dynamics,
         target_time,
         particle.rng,
+        disasters,
         on_event=lambda _state, event_time: _append_trace_point(
             state=particle, time_point=event_time
         ),
@@ -737,10 +843,16 @@ class _Dynamics:
     """The rates of a splitting run in the forms the algorithm uses."""
 
     terminal_time: float
-    log_pr: Callable[[float], float]
+    curve: _Curve
     dynamics: Dynamics
     birth_rate: ConstantRateLike | LinearRateLike | Hazard
     death_rate: ConstantRateLike | LinearRateLike | Hazard
+    disasters: Disasters | None = None
+
+    @property
+    def log_pr(self) -> Callable[[float], float]:
+        """Return ``t -> log Pr(Z_t > 0)``."""
+        return self.curve.log_pr
 
 
 def _build_conditioned_trajectories(
@@ -895,7 +1007,9 @@ def _run_attempt(
         bump("particle_steps", n_entering)
 
         for particle in particles:
-            _advance_particle(particle, dynamics.dynamics, target_time)
+            _advance_particle(
+                particle, dynamics.dynamics, target_time, dynamics.disasters
+            )
 
         populations_at_level = np.asarray(
             [len(particle.forward.alive_ids) for particle in particles],
@@ -982,7 +1096,7 @@ def _resolve_levels_and_replicates(
         )
 
     levels = _select_level_times(
-        log_pr=dynamics.log_pr,
+        curve=dynamics.curve,
         terminal_time=terminal_time,
         n_levels=config.n_levels,
         initial_level_times=config.level_times,
@@ -1043,6 +1157,12 @@ def simulate_survival_splitting(
     failed attempts are discarded.  If every attempt fails a warning is issued
     and no trajectories are returned.
 
+    **Disasters.** With ``config.disasters`` each particle is stopped at every
+    $t_d$ and each of its individuals dies with probability $p_d$; $\Pr(t)$
+    includes the atoms, every $t_d$ is a level, and the band test of an
+    interval ending at $t_d$ uses $\Pr(t_d^-)$
+    (``docs/disasters.md``, section "Splitting").
+
     **Time-varying rates.** Two points matter when the rates are not constant.
 
     - *Survival probability.* A single individual alive at 0 has
@@ -1097,12 +1217,14 @@ def simulate_survival_splitting(
         config.birth_rate, config.death_rate, config.terminal_time
     )
     _check_n_particles(int(config.n_particles))
+    disasters = resolve_disasters(config.disasters, terminal_time)
     dynamics = _Dynamics(
         terminal_time=terminal_time,
-        log_pr=lambda t: log_survival_probability(birth, death, t),
+        curve=_curve_for(birth, death, disasters),
         dynamics=build_dynamics(birth, death, terminal_time),
         birth_rate=as_rate_like(config.birth_rate, terminal_time),
         death_rate=as_rate_like(config.death_rate, terminal_time),
+        disasters=disasters,
     )
     return _run_splitting(config, dynamics)
 

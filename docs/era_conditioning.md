@@ -68,3 +68,7 @@ Each `MatchedSurvivalSample` holds `n_born`, `n_alive_present`,
 - Kahn and Harris (1951): multilevel splitting, cited for splitting in general only.
 
 The full entry is in [`docs/references.md`](references.md).
+
+## Disasters
+
+Disasters are described in `disasters.md`, section "Era conditioning".

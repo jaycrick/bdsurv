@@ -12,13 +12,16 @@ A probability of 1 is excluded: it makes extinction certain.
 
 Which simulators accept them:
 
-| Function                                          | Disasters | How                                         |
-| ------------------------------------------------- | --------- | ------------------------------------------- |
-| `simulate_birth_death`                            | yes       | binomial kill at each $t_d$                 |
-| `simulate_birth_death_lifespans(_arrays)`         | yes       | atom in each lifespan                       |
-| `simulate_contour_given_survival`                 | yes       | atom in each upward jump                    |
-| `log_survival_probability`                        | yes       | the formula below                           |
-| splitting, era conditioning, conditioned contours | no        | their survival formulas have no disasters   |
+| Function                                          | How                                                   |
+| ------------------------------------------------- | ----------------------------------------------------- |
+| `simulate_birth_death`                            | binomial kill at each $t_d$                           |
+| `simulate_birth_death_lifespans(_arrays)`         | atom in each lifespan                                 |
+| `simulate_contour_given_survival`                 | atom in each upward jump                              |
+| `simulate_contour_given_population`, `_ages`      | atom in each upward jump; $I$ with atoms in the spine weights |
+| `simulate_survival_splitting` (`SplittingConfig`) | binomial kill; levels at each $t_d$                   |
+| `sample_conditioned_survival_process`, `_per_posterior` | atom in each lifespan                           |
+| `log_survival_probability`, level and replicate helpers | the formula below                               |
+| `log_mean_cumulative_individuals(_curve)`         | $e^{\Gamma}$ steps down by $\theta_d$                  |
 
 With `disasters=None`, or a `Disasters` with no times, every simulator draws exactly as before.
 
@@ -66,15 +69,23 @@ then for each disaster in $(y, s)$ in time order draws a uniform, and stops at t
 The contour then goes down from $t_d$, as from any other death: births on the lifespan below $t_d$ are unaffected.
 Lifespans stay independent given their birth times, so the contour is still that of the splitting tree.
 
-The survival-conditioned contour reverses the first top excursion that ends at 0 to form the spine.
-That stays exact.
+The conditioned contours build some pieces by walking from $T$ (or from a valley $b$) and reversing them.
+That stays exact, and the rule is the same in every piece: whichever way a piece is walked,
+its upward jumps are lifespans and stop at a $t_d$ they pass with probability $p_d$.
 The density of a path is a product over its upward jumps of $e^{-M}$ (and $\theta_d$ for each disaster crossed)
 and over its downward jumps of $e^{-\Lambda}$, times the rates at the peaks and valleys
 (and $p_d$ in place of $\mu$ at a peak on $t_d$).
-Reversing a path from 0 to $T$ swaps upward and downward intervals.
-At every level in $(0, T)$ a path from 0 to $T$ has exactly one more upward than downward crossing,
-so the swap changes the density only by the constant factor $e^{M(0,T) - \Lambda(0,T)} \prod_d \theta_d^{-1}$.
-Peaks and valleys, and so the atoms at peaks, are unchanged.
+Reversing a path swaps upward and downward intervals:
+the step up from valley $v_k$ to peak $q_k$ and the step down from $q_k$ to $v_{k+1}$
+become a step up from $v_{k+1}$ to $q_k$ and a step down from $q_k$ to $v_k$.
+The exponent changes by $(M - \Lambda)$ plus the $-\ln\theta_d$ atoms over $(v_k, q_k)$ minus the same over $(v_{k+1}, q_k)$,
+and the sum over $k$ telescopes to the same quantity between the first and last levels of the path
+(between 0 and $T$, a factor $e^{M(0,T) - \Lambda(0,T)} \prod_d \theta_d^{-1}$).
+The intervals are open at the peak, so a peak on $t_d$ (a disaster death) is counted the same way in both directions,
+and a valley is a birth time, which is never a disaster time.
+Peaks and valleys, and so the rates and the atoms $p_d$ at them, are unchanged.
+The factor depends only on the end levels, which every piece fixes (0, $T$ or a given valley),
+so a reversed piece has the law of the piece it stands for.
 
 ## Survival probability
 
@@ -93,3 +104,48 @@ a disaster multiplies $W - 1$ by $\theta_d$: $W(t_d^+) = \theta_d W(t_d^-) + p_d
 With no rates the survival probability is $\prod_d \theta_d$,
 and a disaster is the limit of a death-rate pulse $m_d / \varepsilon$ on a width $\varepsilon \to 0$;
 both are tested in `tests/test_disasters.py`.
+
+## Conditioned contours
+
+`simulate_contour_given_population` and `simulate_contour_given_ages` give the walker the disasters,
+so every piece (top and bottom excursions, the runs up from each non-spine valley, the spine piece and the last piece) uses the rule above.
+Two formulas change, both through the survival curve.
+
+- **Spine choice given ages.**
+  The spine is chosen with weight $(I(T) - I(b)) / (1 + I(b))$, $b = T - a$, with $I$ including the atoms.
+  This is the ratio of the spine to the non-spine age density, so it agrees with the likelihood with disasters;
+  it is also the limit of the weights for a death-rate pulse $m_d / \varepsilon$ as $\varepsilon \to 0$.
+  Both are tested (`tests/test_disasters_conditioned.py`, and the density ratio in `bdpinf`).
+- **Direction rule.**
+  The end pieces are drawn from the end with the larger survival probability,
+  $S_\mathrm{rev} = S_\mathrm{fwd}\, e^{-\Gamma(T)}$ with $\Gamma(T)$ including $\sum_d \ln\theta_d$.
+  This only sets the cost: `direction="top"` and `"bottom"` give the same law, which is tested with disasters.
+
+## Splitting
+
+`SplittingConfig(disasters=...)` stops each particle at every $t_d$ for a binomial kill (as `simulate_birth_death`),
+and its survival curve $\Pr(t) = 1 / (1 + I(t))$ includes the atoms.
+That curve sets the levels, the replicate counts and the restart cap, but not the law of the kept trajectories:
+every survivor at a level is copied the same number of times, so the trajectories alive at $T$ are equally weighted whatever the grid.
+
+$\Pr(t)$ drops at each $t_d$, by the factor $(1 + I(t_d^-)) / (1 + I(t_d))$, which no level placement can split.
+Without special handling, the band refinement bisects an interval containing $t_d$
+until the bisection runs into floating-point resolution
+(for an early disaster with $p_d = 0.95$: 45 levels within $10^{-3}$ of $t_d$, two of them $10^{-16}$ apart).
+So every $t_d$ is a level, never removed when coarsening,
+and an interval ending at $t_d$ is judged by its ratio up to $t_d^-$.
+The drop is absorbed by the replicate count of the next interval,
+which is chosen so that the expected number of lines alive at each level stays at least one,
+and a level on $t_d$ sees the population after the kill, so clones are made of the survivors.
+
+## Era conditioning
+
+The era sampler draws every lifespan at birth with the atoms (as `simulate_birth_death_lifespans`),
+and filters particles on the number born in each era that survive to $T$.
+The filter does not use the survival curve, so nothing else changes.
+
+## Mean number born
+
+$\mathbb E[\text{born by } t] = 1 + \int_0^t \lambda(s) e^{\Gamma(s)} ds$,
+with $e^{\Gamma}$ the mean population, which is multiplied by $\theta_d$ at each $t_d$;
+there is no atom, as a disaster kills but does not give birth.

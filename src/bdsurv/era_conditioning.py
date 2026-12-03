@@ -72,6 +72,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from bdsurv._seeding import child_seed, jax_key, root_rng
+from bdsurv.disasters import Disasters, resolve_disasters
 from bdsurv.lifespans import LoopState, advance_era, initial_state
 from bdsurv.rates import (
     check_epoch_ends,
@@ -167,6 +168,8 @@ class _EraGrid:
     death_rates: jax.Array  # float64 [n_epochs]
     epoch_end_times: jax.Array  # float64 [n_epochs]
     max_population: int
+    disaster_times: jax.Array | None = None  # float64 [n_disasters]
+    disaster_probabilities: jax.Array | None = None  # float64 [n_disasters]
 
     @property
     def n_epochs(self) -> int:
@@ -186,6 +189,19 @@ class _EraGrid:
             self.epoch_end_times[era_k],
             state,
             self.max_population,
+            self.disaster_times,
+            self.disaster_probabilities,
+        )
+
+    def initial(self, key: jax.Array) -> LoopState:
+        """Return a particle with one root individual born at time 0."""
+        return initial_state(
+            self.death_rates,
+            self.epoch_end_times,
+            key,
+            self.max_population,
+            self.disaster_times,
+            self.disaster_probabilities,
         )
 
 
@@ -339,10 +355,7 @@ def _run_conditioned_eras(
         some filter (a restart is needed); and the diagnostics recorded so far.
     """
     init_keys = jax.random.split(jax_key(rng), n_initial)
-    particles: list[LoopState] = [
-        initial_state(grid.death_rates, grid.epoch_end_times, k, grid.max_population)
-        for k in init_keys
-    ]
+    particles: list[LoopState] = [grid.initial(k) for k in init_keys]
     diagnostics: list[EraConditioningDiagnostic] = []
 
     for era_k in range(grid.n_epochs - 1):
@@ -432,6 +445,7 @@ def sample_conditioned_survival_process(  # noqa: PLR0913  # public signature
     max_attempts: int | None = None,
     random_seed: int | None = None,
     max_population: int = 200_000,
+    disasters: Disasters | None = None,
 ) -> ConditionedSurvivalResult:
     """Sample *n_samples* matched trajectories for fixed rates via multilevel splitting.
 
@@ -467,6 +481,12 @@ def sample_conditioned_survival_process(  # noqa: PLR0913  # public signature
     max_population : int, optional
         Buffer capacity (individuals per particle).  Triggers a JIT recompile
         if a new value is first used.  Default 200 000.
+    disasters : Disasters, optional
+        Disasters strictly before the terminal time: each lifespan passing
+        $t_d$ ends there with probability $p_d$ (sampled at birth, like the
+        rest of the lifespan).  The filter is unchanged: it counts the
+        survivors of each era (``docs/disasters.md``, section
+        "Era conditioning").
 
     Returns
     -------
@@ -480,8 +500,9 @@ def sample_conditioned_survival_process(  # noqa: PLR0913  # public signature
         If the three rate and time arguments differ in length, a rate is not
         finite and positive, the end times are not finite, positive and strictly
         increasing, there are fewer than 2 epochs, ``target_ranges`` does not
-        have shape ``(n_epochs, 2)``, or ``n_samples``, ``split_factor`` or
-        ``n_initial`` is less than 1.
+        have shape ``(n_epochs, 2)``, ``n_samples``, ``split_factor`` or
+        ``n_initial`` is less than 1, or a disaster is at or after the
+        terminal time.
 
     Warns
     -----
@@ -503,11 +524,20 @@ def sample_conditioned_survival_process(  # noqa: PLR0913  # public signature
         msg = "n_samples must be a positive integer"
         raise ValueError(msg)
 
+    resolved = resolve_disasters(disasters, float(et[-1]))
     grid = _EraGrid(
         birth_rates=jnp.array(br, dtype=jnp.float64),
         death_rates=jnp.array(dr, dtype=jnp.float64),
         epoch_end_times=jnp.array(et, dtype=jnp.float64),
         max_population=max_population,
+        disaster_times=(
+            None if resolved is None else jnp.array(resolved.times, dtype=jnp.float64)
+        ),
+        disaster_probabilities=(
+            None
+            if resolved is None
+            else jnp.array(resolved.probabilities, dtype=jnp.float64)
+        ),
     )
     if max_attempts is None:
         max_attempts = n_initial * 1000
@@ -565,6 +595,7 @@ def sample_conditioned_survival_per_posterior(  # noqa: PLR0913  # public signat
     max_attempts: int | None = None,
     random_seed: int | None = None,
     max_population: int = 200_000,
+    disasters: Disasters | None = None,
 ) -> pd.DataFrame:
     """Run the conditioned sampler once per posterior draw.
 
@@ -596,6 +627,9 @@ def sample_conditioned_survival_per_posterior(  # noqa: PLR0913  # public signat
         Master seed for reproducibility.
     max_population : int, optional
         Buffer capacity per particle.  Default 200 000.
+    disasters : Disasters, optional
+        Disasters strictly before the terminal time, shared by every draw; see
+        :func:`sample_conditioned_survival_process`.
 
     Returns
     -------
@@ -651,6 +685,7 @@ def sample_conditioned_survival_per_posterior(  # noqa: PLR0913  # public signat
     _check_sampler_arguments(
         target_ranges, n_epochs, split_factor=split_factor, n_initial=n_initial
     )
+    resolve_disasters(disasters, float(np.asarray(epoch_end_times)[-1]))
     rng = root_rng(random_seed, "seeding")
     rows: list[dict[str, object]] = []
 
@@ -666,6 +701,7 @@ def sample_conditioned_survival_per_posterior(  # noqa: PLR0913  # public signat
             max_attempts=max_attempts,
             random_seed=child_seed(rng),
             max_population=max_population,
+            disasters=disasters,
         )
 
         if result.samples:
