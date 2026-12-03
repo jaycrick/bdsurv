@@ -12,6 +12,7 @@ import math
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from bdsurv._hazard import cumulative, log_integral_curve
 from bdsurv._hazard import (
     log_mean_cumulative_individuals as _log_mean_cumulative_individuals,
 )
@@ -19,6 +20,7 @@ from bdsurv._hazard import (
     log_mean_cumulative_individuals_curve as _log_mean_cumulative_individuals_curve,
 )
 from bdsurv._hazard import log_survival_probability as _log_survival_probability
+from bdsurv.disasters import Disasters, resolve_disasters
 from bdsurv.rates import RateInput, ResolvedRate, resolve_rates
 
 __all__ = [
@@ -26,6 +28,44 @@ __all__ = [
     "log_mean_cumulative_individuals_curve",
     "log_survival_probability",
 ]
+
+
+def _log_survival_with_disasters(
+    birth: ResolvedRate,
+    death: ResolvedRate,
+    t: float,
+    disasters: Disasters,
+) -> float:
+    r"""Return $-\ln(1 + I(t))$ with the disasters at or before ``t`` included.
+
+    With $\theta_k = 1 - p_k$ and $\Gamma_c$ the continuous part of $\Gamma$,
+    $e^{-\Gamma}$ gains a factor $1 / \theta_k$ at each disaster $t_k$, and the
+    atom of $\mu$ at $t_k$ adds $(p_k / \theta_k) e^{-\Gamma(t_k^-)}$ to $I$
+    (``docs/disasters.md``, section "Survival probability").
+    """
+    hits = [(tk, pk) for tk, pk in disasters if tk <= t]
+    edges = np.array(sorted({*(tk for tk, _ in hits), t}), dtype=np.float64)
+    log_i_cont = log_integral_curve(death, birth, death, edges, sign=-1.0)
+    terms: list[float] = []
+    log_scale = 0.0  # -sum of log(theta) over the disasters passed so far
+    previous = -np.inf
+    hit_times = dict(hits)
+    for edge, log_cum in zip(edges.tolist(), log_i_cont.tolist(), strict=True):
+        # The continuous integral over (previous edge, edge], scaled.
+        if log_cum > previous:
+            piece = log_cum + math.log1p(-math.exp(previous - log_cum))
+            terms.append(log_scale + piece)
+        previous = log_cum
+        if edge in hit_times:
+            p_k = hit_times[edge]
+            if p_k > 0.0:
+                gamma_c = float(cumulative(birth, edge)) - float(
+                    cumulative(death, edge)
+                )
+                terms.append(log_scale + math.log(p_k) - math.log1p(-p_k) - gamma_c)
+                log_scale -= math.log1p(-p_k)
+    log_i = float(np.logaddexp.reduce(np.array(terms))) if terms else -np.inf
+    return -float(np.logaddexp(0.0, log_i))
 
 
 def _resolve(
@@ -55,6 +95,8 @@ def log_survival_probability(
     death_rate: RateInput,
     t: float,
     terminal_time: float | None = None,
+    *,
+    disasters: Disasters | None = None,
 ) -> float:
     r"""Return the log of the probability that the process is not extinct at ``t``.
 
@@ -78,6 +120,10 @@ def log_survival_probability(
     in log space.
     The probability of extinction by ``t`` is ``-math.expm1(result)``.
 
+    With disasters, those at times $t_k \le t$ are included: each multiplies
+    $e^{-\Gamma}$ after it by $1 / (1 - p_k)$ and adds
+    $p_k / (1 - p_k) \, e^{-\Gamma(t_k^-)}$ to $I$ (``docs/disasters.md``).
+
     Parameters
     ----------
     birth_rate, death_rate
@@ -92,6 +138,8 @@ def log_survival_probability(
         The horizon ``T``.
         When both rates are floats it defaults to ``t``; otherwise it must be
         ``None`` or equal to the end time of the rate-likes.
+    disasters
+        Disasters strictly before ``T``, or ``None``.
 
     Returns
     -------
@@ -102,11 +150,16 @@ def log_survival_probability(
     ------
     ValueError
         If a rate is invalid, the rate-likes differ in end time, ``terminal_time``
-        is invalid or does not match the rates, or ``t`` is negative, not finite
-        or beyond ``T``.
+        is invalid or does not match the rates, ``t`` is negative, not finite
+        or beyond ``T``, or a disaster is at or after ``T``.
 
     """
     birth, death = _resolve(birth_rate, death_rate, t, terminal_time)
+    if disasters is not None:
+        horizon = terminal_time if terminal_time is not None else math.inf
+        resolved = resolve_disasters(disasters, horizon)
+        if resolved is not None and resolved.times[0] <= t:
+            return _log_survival_with_disasters(birth, death, t, resolved)
     return _log_survival_probability(birth, death, t)
 
 

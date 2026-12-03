@@ -25,18 +25,21 @@ An event that falls past the end of the segment is discarded
 and redrawn from the boundary,
 which is exact because the event process has independent increments.
 The event is a birth with probability $\lambda(t) / (\lambda(t) + \mu(t))$.
+Disasters stop the run at each disaster time, where every individual alive dies
+independently with the disaster's probability (``docs/disasters.md``).
 """
 
 from __future__ import annotations
 
 from bdsurv._forward import simulate_forward
+from bdsurv.disasters import Disasters, resolve_disasters
 from bdsurv.rates import RateInput, as_rate_like, resolve_rates
 from bdsurv.tree import SimulatedTree
 
 __all__ = ["simulate_birth_death"]
 
 
-def simulate_birth_death(
+def simulate_birth_death(  # noqa: PLR0913  # public signature
     birth_rate: RateInput,
     death_rate: RateInput,
     terminal_time: float | None = None,
@@ -44,6 +47,7 @@ def simulate_birth_death(
     *,
     ensure_non_extinct: bool = False,
     max_retries: int = 100,
+    disasters: Disasters | None = None,
 ) -> SimulatedTree:
     r"""Simulate a birth-death process from one individual at time 0 up to ``T``.
 
@@ -86,6 +90,10 @@ def simulate_birth_death(
         ``max_retries`` redraws.
     max_retries
         Maximum number of redraws when ``ensure_non_extinct`` is true.
+    disasters
+        Disasters strictly before ``T``: at each time $t_d$ every individual
+        alive dies independently with probability $p_d$ (``docs/disasters.md``).
+        ``None`` (the default) draws exactly as without the argument.
 
     Returns
     -------
@@ -99,12 +107,14 @@ def simulate_birth_death(
     ValueError
         If a rate has negative or non-finite values or invalid epoch end times,
         the end times differ, ``terminal_time`` is missing or invalid or does not
-        match the rates, or ``max_retries`` is negative.
+        match the rates, ``max_retries`` is negative, or a disaster is at or
+        after ``T``.
     RuntimeError
         If ``ensure_non_extinct`` is true and every retry went extinct.
 
     """
     birth, death, horizon = resolve_rates(birth_rate, death_rate, terminal_time)
+    resolved_disasters = resolve_disasters(disasters, horizon)
     records, _ = simulate_forward(
         birth,
         death,
@@ -113,6 +123,7 @@ def simulate_birth_death(
         ensure_non_extinct=ensure_non_extinct,
         max_retries=max_retries,
         name="simulate_birth_death",
+        disasters=resolved_disasters,
     )
     return SimulatedTree(
         records=records,

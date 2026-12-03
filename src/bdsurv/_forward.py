@@ -33,9 +33,18 @@ uniform draw on the linear path, so :func:`bdsurv._seeding.count_draws` totals
 differ between the two paths.
 The linear path itself is unchanged and its seeded output is bit-identical.
 
+Disasters (:class:`~bdsurv.disasters.Disasters`) are applied by
+:func:`advance_with_disasters`: the process is advanced to each disaster time
+$t_d$ in turn, and there every individual alive dies independently with
+probability $p_d$ (one uniform draw each), before the process continues.
+A disaster is not an atom in the total hazard: that would kill one individual at
+most, not a binomial number of them (``docs/disasters.md``).
+
 Genealogy convention: a newborn is inserted into ``alive_ids`` at a uniform
 position at least 1, its parent is its left neighbour, and the spine is
 ``alive_ids[0]``.
+Deaths, disasters included, keep the order of the others, so the spine is still
+the first individual alive.
 """
 
 from __future__ import annotations
@@ -52,6 +61,7 @@ from bdsurv._hazard import (
     next_event_offset,
 )
 from bdsurv._seeding import bump, root_rng, spawn
+from bdsurv.disasters import Disasters
 from bdsurv.rates import Rate, ResolvedRate, merged_segments
 from bdsurv.tree import build_records
 
@@ -296,6 +306,51 @@ def advance(
     state.current_time = target_time
 
 
+def apply_disaster(
+    state: ForwardState,
+    probability: float,
+    rng: np.random.Generator,
+) -> None:
+    """Kill each individual alive independently with ``probability``, now.
+
+    One uniform is drawn per individual alive, in ``alive_ids`` order; the
+    survivors keep their order.
+    """
+    if not state.alive_ids or probability <= 0.0:
+        return
+    kills = rng.random(len(state.alive_ids)) < probability
+    survivors: list[int] = []
+    for individual, killed in zip(state.alive_ids, kills.tolist(), strict=True):
+        if killed:
+            bump("events")
+            state.death_time[individual] = state.current_time
+        else:
+            survivors.append(individual)
+    state.alive_ids = survivors
+
+
+def advance_with_disasters(  # advance plus the disasters
+    state: ForwardState,
+    dynamics: Dynamics,
+    target_time: float,
+    rng: np.random.Generator,
+    disasters: Disasters | None,
+    on_event: Callable[[ForwardState, float], None] | None = None,
+) -> None:
+    """Advance ``state`` to ``target_time`` like :func:`advance`, applying disasters.
+
+    Each disaster with ``state.current_time < t_d <= target_time`` is applied at
+    ``t_d`` (:func:`apply_disaster`) after the process has been advanced to it.
+    With ``disasters`` ``None`` this is :func:`advance`, draw for draw.
+    """
+    if disasters is not None:
+        for time, probability in disasters:
+            if state.current_time < time <= target_time:
+                advance(state, dynamics, time, rng, on_event)
+                apply_disaster(state, probability, rng)
+    advance(state, dynamics, target_time, rng, on_event)
+
+
 def retry_until_survival[T](
     attempt: Callable[[], T | None],
     *,
@@ -350,6 +405,7 @@ def simulate_forward(  # noqa: PLR0913  # one internal call site
     ensure_non_extinct: bool,
     max_retries: int,
     name: str,
+    disasters: Disasters | None = None,
 ) -> tuple[pd.DataFrame, Dynamics]:
     """Simulate one process from a single root to the common end time of the rates.
 
@@ -365,6 +421,8 @@ def simulate_forward(  # noqa: PLR0913  # one internal call site
         As in :func:`retry_until_survival`.
     name
         Name of the calling simulator, for the error message.
+    disasters
+        Disasters strictly before ``T``, or ``None``.
 
     Returns
     -------
@@ -378,7 +436,9 @@ def simulate_forward(  # noqa: PLR0913  # one internal call site
 
     def attempt() -> ForwardState | None:
         state = ForwardState.root()
-        advance(state, dynamics, terminal_time, spawn(seeds, "dynamics"))
+        advance_with_disasters(
+            state, dynamics, terminal_time, spawn(seeds, "dynamics"), disasters
+        )
         return None if ensure_non_extinct and not state.alive_ids else state
 
     state = retry_until_survival(
