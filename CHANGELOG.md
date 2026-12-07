@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-08
+
+### Changed
+
+- bdsurv and bdpinf share version numbers; this release follows bdpinf 0.12.0, so 0.11.x is skipped.
+
+### Added
+
+- `docs/references.bib`, with inline citations at the implemented formulas.
+
 ## [0.10.1] - 2026-12-03
 
 ### Added
