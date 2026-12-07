@@ -37,9 +37,10 @@ dev = [
   "pandas-stubs",
   "pre-commit>=4.5.1",
   "pytest-cov>=7.0.0",
+  "pytest-xdist>=3.8.0",
   "pytest>=9.0.2",
   "ruff>=0.15.1",
-  "toml-sort>=0.24.3"
+  "toml-sort>=0.24.3",
 ]
 
 [tool.basedpyright]
@@ -118,7 +119,7 @@ sort_table_keys = true
 
 [tool.pytest.ini_options]
 markers = ["slow: long-running statistical tests"]
-addopts = "-m 'not slow' --strict-markers"
+addopts = "-m 'not slow' --strict-markers -n auto"
 python_classes = ["Test*"]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]

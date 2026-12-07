@@ -282,7 +282,33 @@ def _algebraic_scalar(
     return min(max(min(good), 0.0), hi)
 
 
-def solve_scalar(  # noqa: C901, PLR0911
+def _refine_scalar(
+    loc: _Local, e: float, hi: float, method: Method, *, quartic: bool
+) -> tuple[float, int]:
+    """Newton or algebraic-start solve of the cubic or quartic regime."""
+    al, be, ga, de = loc
+    rq = next_event_offset(al, be, e)
+    if math.isfinite(rq):
+        eta = (abs(ga) * rq**3 / 3.0 + abs(de) * rq**4 / 4.0) / e
+    else:
+        eta = math.inf
+    regime = (
+        1 if (method == "newton" or (method == "gated" and eta < ETA_NEWTON)) else 2
+    )
+    r: float | None = None
+    if regime == 1:
+        if math.isfinite(rq):
+            r = _newton_scalar(loc, e, hi, min(rq, hi), steps=MAX_NEWTON, converge=True)
+    else:
+        start = _algebraic_scalar(loc, e, hi, quartic=quartic)
+        if start is not None:
+            r = _newton_scalar(loc, e, hi, start, steps=POLISH_STEPS, converge=False)
+    if r is None or not _residual_ok_scalar(al, be, ga, de, e, r):
+        return math.nan, 3
+    return min(r, hi), regime
+
+
+def solve_scalar(
     coef: Coefficients,
     t: float,
     e: float,
@@ -295,11 +321,9 @@ def solve_scalar(  # noqa: C901, PLR0911
     Returns ``(hi, 0)`` if there is no event in the window, ``(0.0, 0)`` for
     ``e == 0``, and ``(nan, 3)`` when the caller must use Brent.
     """
-    if e == 0.0:
+    if e == 0.0 or hi == 0.0:
         return 0.0, 0
     al, be, ga, de = _local_scalar(coef, t, sign)
-    if hi == 0.0:
-        return 0.0, 0
     quartic = coef[3] != 0.0
     if coef[2] == 0.0 and not quartic:
         r = next_event_offset(al, be, e)
@@ -308,29 +332,7 @@ def solve_scalar(  # noqa: C901, PLR0911
         return hi, 0
     if _ill_scalar(al, be, ga, de, hi, quartic=quartic):
         return math.nan, 3
-    rq = next_event_offset(al, be, e)
-    if math.isfinite(rq):
-        eta = (abs(ga) * rq**3 / 3.0 + abs(de) * rq**4 / 4.0) / e
-    else:
-        eta = math.inf
-    regime = (
-        1 if (method == "newton" or (method == "gated" and eta < ETA_NEWTON)) else 2
-    )
-    r: float | None = None
-    if regime == 1:
-        if math.isfinite(rq):
-            r = _newton_scalar(
-                (al, be, ga, de), e, hi, min(rq, hi), steps=MAX_NEWTON, converge=True
-            )
-    else:
-        start = _algebraic_scalar((al, be, ga, de), e, hi, quartic=quartic)
-        if start is not None:
-            r = _newton_scalar(
-                (al, be, ga, de), e, hi, start, steps=POLISH_STEPS, converge=False
-            )
-    if r is None or not _residual_ok_scalar(al, be, ga, de, e, r):
-        return math.nan, 3
-    return min(r, hi), regime
+    return _refine_scalar((al, be, ga, de), e, hi, method, quartic=quartic)
 
 
 # --------------------------------------------------------------------------
@@ -514,7 +516,43 @@ def _newton_array(
     return r, ok
 
 
-def solve_array(  # noqa: PLR0915
+def _solve_group(
+    loc: _LocalArray,
+    e: _Array,
+    hi: _Array,
+    rq: _Array,
+    *,
+    which: int,
+    quartic: bool,
+) -> tuple[_Array, NDArray[np.bool_]]:
+    """Solve one regime (1 = Newton, 2 = algebraic start) for selected elements.
+
+    Returns the capped solution and the success mask, including the residual check.
+    """
+    a_, b_, g_, d_ = loc
+    if which == 1:
+        start = np.minimum(rq, hi)
+        got, ok = _newton_array(loc, e, hi, start, steps=MAX_NEWTON, converge=True)
+    else:
+        if quartic:
+            roots = quartic_roots_array(d_ / 4.0, g_ / 3.0, b_ / 2.0, a_, -e)
+        else:
+            roots = cubic_roots_array(g_ / 3.0, b_ / 2.0, a_, -e)
+        limit = np.where(np.isfinite(hi), hi * (1.0 + 1e-9), np.inf)
+        good = (roots >= -1e-12) & (roots <= limit[:, None])
+        cand = np.where(good, roots, np.inf).min(axis=1)
+        has = np.isfinite(cand)
+        start = np.minimum(np.maximum(np.where(has, cand, 0.0), 0.0), hi)
+        got, ok = _newton_array(loc, e, hi, start, steps=POLISH_STEPS, converge=False)
+        ok &= has
+    noise = _noise_array(a_, b_, g_, d_, got)
+    res = np.abs(_poly_array(a_, b_, g_, d_, got) - e)
+    ok &= np.isfinite(got) & (got >= 0.0)
+    ok &= res <= RESIDUAL_RTOL * e + RESIDUAL_EPS * EPS * noise
+    return np.minimum(got, hi), ok
+
+
+def solve_array(
     coef: Coefficients,
     t: _Array,
     e: _Array,
@@ -571,31 +609,15 @@ def solve_array(  # noqa: PLR0915
             idx = np.flatnonzero(mask)
             if idx.size == 0:
                 continue
-            a_, b_, g_, d_, e_, h_ = (v[idx] for v in (al, be, ga, de, e, hi))
-            if which == 1:
-                start = np.minimum(rq_all[idx], h_)
-                got, ok = _newton_array(
-                    (a_, b_, g_, d_), e_, h_, start, steps=MAX_NEWTON, converge=True
-                )
-            else:
-                if quartic:
-                    roots = quartic_roots_array(d_ / 4.0, g_ / 3.0, b_ / 2.0, a_, -e_)
-                else:
-                    roots = cubic_roots_array(g_ / 3.0, b_ / 2.0, a_, -e_)
-                limit = np.where(np.isfinite(h_), h_ * (1.0 + 1e-9), np.inf)
-                good = (roots >= -1e-12) & (roots <= limit[:, None])
-                cand = np.where(good, roots, np.inf).min(axis=1)
-                has = np.isfinite(cand)
-                start = np.minimum(np.maximum(np.where(has, cand, 0.0), 0.0), h_)
-                got, ok = _newton_array(
-                    (a_, b_, g_, d_), e_, h_, start, steps=POLISH_STEPS, converge=False
-                )
-                ok &= has
-            noise = _noise_array(a_, b_, g_, d_, got)
-            res = np.abs(_poly_array(a_, b_, g_, d_, got) - e_)
-            ok &= np.isfinite(got) & (got >= 0.0)
-            ok &= res <= RESIDUAL_RTOL * e_ + RESIDUAL_EPS * EPS * noise
-            r[idx] = np.where(ok, np.minimum(got, h_), np.nan)
+            got, ok = _solve_group(
+                (al[idx], be[idx], ga[idx], de[idx]),
+                e[idx],
+                hi[idx],
+                rq_all[idx],
+                which=which,
+                quartic=quartic,
+            )
+            r[idx] = np.where(ok, got, np.nan)
             regime[idx] = np.where(ok, which, 3)
     return r, regime
 
@@ -618,7 +640,14 @@ def _record(counts: RegimeCounts | None, regime: NDArray[np.int8]) -> None:
         counts.brent += int(np.count_nonzero(regime == 3))
 
 
-def forward_offsets(  # noqa: PLR0913
+def _record_scalar(counts: RegimeCounts | None, regime: int) -> None:
+    if counts is not None:
+        counts.newton += regime == 1
+        counts.algebraic += regime == 2
+        counts.brent += regime == 3
+
+
+def forward_offsets(  # noqa: PLR0913  # method and counts are the regime test hooks
     hazard: _Hazard,
     coef: Coefficients,
     t0: ArrayLike,
@@ -670,7 +699,7 @@ def backward_offsets(
     return out.reshape(a.shape)
 
 
-def forward_time(  # noqa: PLR0913
+def forward_time(  # noqa: PLR0913  # method and counts are the regime test hooks
     hazard: _Hazard,
     coef: Coefficients,
     start: float,
@@ -686,10 +715,7 @@ def forward_time(  # noqa: PLR0913
         raise ValueError(msg)
     hi = max(cap - start, 0.0) if math.isfinite(cap) else math.inf
     r, regime = solve_scalar(coef, start, e, hi, 1.0, method)
-    if counts is not None:
-        counts.newton += regime == 1
-        counts.algebraic += regime == 2
-        counts.brent += regime == 3
+    _record_scalar(counts, regime)
     if regime == 3:
         r = forward_offset(hazard, start, e, cap)
     return min(start + r, cap)
@@ -710,10 +736,7 @@ def backward_time(
         raise ValueError(msg)
     hi = max(start, 0.0)
     d, regime = solve_scalar(coef, start, e, hi, -1.0, method)
-    if counts is not None:
-        counts.newton += regime == 1
-        counts.algebraic += regime == 2
-        counts.brent += regime == 3
+    _record_scalar(counts, regime)
     if regime == 3:
         d = backward_offset(hazard, start, e)
     return max(start - d, 0.0)
