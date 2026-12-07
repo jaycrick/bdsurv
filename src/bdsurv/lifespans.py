@@ -483,7 +483,7 @@ def _validated_inputs(
     return arrays
 
 
-def _run(  # noqa: PLR0913  # the kernel inputs plus the disasters
+def _run(  # noqa: PLR0913  # the kernel inputs plus the disasters, called by tests
     birth_rates_arr: NDArray[np.float64],
     death_rates_arr: NDArray[np.float64],
     times_arr: NDArray[np.float64],

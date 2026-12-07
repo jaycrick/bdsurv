@@ -295,6 +295,9 @@ class TestDisastersConditioned:
             n_initial=n,
             random_seed=4,
             disasters=TWO,
+            # n_initial buffers of max_population slots each: the 200_000
+            # default allocated ~3.4 GB here (3000 x 200_000 slots) and killed the CI runner.
+            max_population=1024,
         )
         survivors = np.array([s.per_era_survivors for s in result.samples])
         expected = [

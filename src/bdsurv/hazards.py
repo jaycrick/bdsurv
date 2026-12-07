@@ -29,7 +29,7 @@ from __future__ import annotations
 import math
 from abc import ABC, abstractmethod
 from bisect import bisect_left, bisect_right
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -670,6 +670,17 @@ class LomaxHazard(Hazard):
         return f"LomaxHazard(shape={self.shape!r}, scale={self.scale!r})"
 
 
+def _raise_if_negative(
+    hazard: object, h: Callable[[float], float], times: list[float], scale: float
+) -> None:
+    """Raise ``ValueError`` if ``h`` is below ``-1e-12 * scale`` at a time."""
+    for t in times:
+        value = h(t)
+        if value < -1e-12 * scale:
+            msg = f"{hazard!r} is negative on [0, end_time]: h({t!r}) = {value!r}"
+            raise ValueError(msg)
+
+
 @dataclass(frozen=True)
 class QuadraticHazard(Hazard):
     r"""Quadratic hazard $h(t) = a + b\,t + c\,t^2$, with $a \ge 0$.
@@ -728,11 +739,7 @@ class QuadraticHazard(Hazard):
             if 0.0 < vertex < end_time:
                 times.append(vertex)
         scale = abs(self.a) + abs(self.b) * end_time + abs(self.c) * end_time * end_time
-        for t in times:
-            value = self._h(t)
-            if value < -1e-12 * scale:
-                msg = f"{self!r} is negative on [0, end_time]: h({t!r}) = {value!r}"
-                raise ValueError(msg)
+        _raise_if_negative(self, self._h, times, scale)
 
     def _h(self, t: float) -> float:
         """Hazard at a Python float, without numpy."""
@@ -894,11 +901,7 @@ class CubicHazard(Hazard):
             + abs(self.c) * end_time * end_time
             + abs(self.d) * end_time * end_time * end_time
         )
-        for t in times:
-            value = self._h(t)
-            if value < -1e-12 * scale:
-                msg = f"{self!r} is negative on [0, end_time]: h({t!r}) = {value!r}"
-                raise ValueError(msg)
+        _raise_if_negative(self, self._h, times, scale)
 
     def _h(self, t: float) -> float:
         """Hazard at a Python float, without numpy."""
@@ -1503,7 +1506,7 @@ class PiecewiseHazard(Hazard):
         )
 
 
-def sample_residual_lifetimes(  # noqa: C901
+def sample_residual_lifetimes(
     hazard: Hazard,
     start_times: ArrayLike,
     *,
@@ -1545,6 +1548,20 @@ def sample_residual_lifetimes(  # noqa: C901
         If a start time is invalid, ``end_time`` is invalid, or the hazard is
         negative on ``[0, end_time]``.
     """
+    t0 = _check_residual_inputs(hazard, start_times, end_time)
+    finite = math.isfinite(end_time)
+    if finite:
+        hazard.check_nonnegative(end_time)
+    rng = root_rng(random_seed, "dynamics")
+    if hazard.n_draws > 1:
+        return _residuals_split(hazard, t0, rng, end_time, finite=finite)
+    return _residuals_single(hazard, t0, rng, end_time, finite=finite)
+
+
+def _check_residual_inputs(
+    hazard: Hazard, start_times: ArrayLike, end_time: float
+) -> _Array:
+    """Validate the arguments of :func:`sample_residual_lifetimes`."""
     if not isinstance(hazard, Hazard):  # pyright: ignore[reportUnnecessaryIsInstance]
         msg = "hazard must be a Hazard"
         raise TypeError(msg)
@@ -1561,25 +1578,42 @@ def sample_residual_lifetimes(  # noqa: C901
     if hazard.end_time is not None and np.any(t0 > hazard.end_time):
         msg = "start_times must not exceed the end_time of the hazard"
         raise ValueError(msg)
-    finite = math.isfinite(end_time)
-    if finite:
-        hazard.check_nonnegative(end_time)
-    m = hazard.n_draws
-    rng = root_rng(random_seed, "dynamics")
-    if m > 1:
-        es = rng.exponential(size=(m, *t0.shape))
-        if finite and not hazard.has_direct_split:
-            flat = es.reshape(m, -1)
-            times = np.array(
-                [
-                    hazard.forward_time_split(float(s), flat[:, i].tolist(), end_time)
-                    for i, s in enumerate(t0.flat)
-                ],
-                dtype=np.float64,
-            ).reshape(t0.shape)
-            return np.where(times >= end_time, np.inf, times - t0)
-        r = hazard.forward_offsets_split(t0, es)
-        return np.where(t0 + r > end_time, np.inf, r)
+    return t0
+
+
+def _residuals_split(
+    hazard: Hazard,
+    t0: _Array,
+    rng: np.random.Generator,
+    end_time: float,
+    *,
+    finite: bool,
+) -> _Array:
+    """Residual lifetimes of a hazard with several posterior draws."""
+    es = rng.exponential(size=(hazard.n_draws, *t0.shape))
+    if finite and not hazard.has_direct_split:
+        flat = es.reshape(hazard.n_draws, -1)
+        times = np.array(
+            [
+                hazard.forward_time_split(float(s), flat[:, i].tolist(), end_time)
+                for i, s in enumerate(t0.flat)
+            ],
+            dtype=np.float64,
+        ).reshape(t0.shape)
+        return np.where(times >= end_time, np.inf, times - t0)
+    r = hazard.forward_offsets_split(t0, es)
+    return np.where(t0 + r > end_time, np.inf, r)
+
+
+def _residuals_single(
+    hazard: Hazard,
+    t0: _Array,
+    rng: np.random.Generator,
+    end_time: float,
+    *,
+    finite: bool,
+) -> _Array:
+    """Residual lifetimes of a single hazard."""
     e = rng.exponential(size=t0.shape)
     if finite and not hazard.has_direct_sampler:
         capped = hazard._forward_offsets_capped(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]

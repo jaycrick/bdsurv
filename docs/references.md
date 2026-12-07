@@ -1,5 +1,7 @@
 # References
 
+The entries are also in BibTeX form in `docs/references.bib`.
+
 These are the works the methods in `bdsurv` rest on, with the modules and docs pages that cite each.
 
 - Kendall, D. G. (1948). On the generalized "birth-and-death" process. *Annals of Mathematical Statistics* 19(1), 1-15.
@@ -38,3 +40,7 @@ These are the works the methods in `bdsurv` rest on, with the modules and docs p
 - Stadler, T. (2011). Simulating trees with a fixed number of extant species. *Systematic Biology* 60(5), 676-684.
 
   Used in: `disasters.py`; `docs/disasters.md`.
+
+- Brent, R. P. (1973). *Algorithms for Minimization without Derivatives*. Englewood Cliffs, NJ: Prentice-Hall.
+
+  Used in: `_invert.py` (through `scipy.optimize.brentq`).

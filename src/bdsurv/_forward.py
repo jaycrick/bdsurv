@@ -186,6 +186,7 @@ def _next_event_time(
     # E ~ Exp(1) (docs/lifespans.md, section "Forward simulation and the other
     # simulators").
     a = n * ((lam_0 + lam_slope * local) + (mu_0 + mu_slope * local))
+    # Gillespie (1977), exponential waiting time per event; section: REF?
     exponential = float(rng.exponential())
     if lam_slope == 0.0 and mu_slope == 0.0:
         offset = exponential / a if a > 0.0 else float("inf")
@@ -399,7 +400,7 @@ def retry_until_survival[T](
     raise RuntimeError(msg)
 
 
-def simulate_forward(  # noqa: PLR0913  # one internal call site
+def simulate_forward(  # noqa: PLR0913  # tests call it with these keywords
     birth: ResolvedRate,
     death: ResolvedRate,
     end_time: float,

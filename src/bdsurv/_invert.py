@@ -18,6 +18,8 @@ from collections.abc import Callable
 from typing import Protocol, cast
 
 import numpy as np
+
+# Brent (1973), the root finder behind brentq.
 from scipy.optimize import brentq  # pyright: ignore[reportUnknownVariableType]
 
 BRENT_XTOL: float = 1e-14
