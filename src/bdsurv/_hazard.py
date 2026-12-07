@@ -413,6 +413,7 @@ def log_survival_probability_constant(
     # log_num is log I(t) with I(t) = mu (1 - exp(-g t)) / g, g = lam - mu
     # (docs/splitting.md, section "Closed form and the mean number born"), so
     # that survival is 1 / (1 + I(t)).
+    # Kendall (1948), survival 1 / (1 + I(t)); equation number: REF?
     if abs(x) < CRITICAL_TOLERANCE:
         log_num = math.log(death_rate) + math.log(time)
     elif x < 0.0:
