@@ -647,7 +647,21 @@ def _record_scalar(counts: RegimeCounts | None, regime: int) -> None:
         counts.brent += regime == 3
 
 
-def forward_offsets(  # noqa: PLR0913  # method and counts are the regime test hooks
+def forward_offsets(
+    hazard: _Hazard,
+    coef: Coefficients,
+    t0: ArrayLike,
+    e: ArrayLike,
+    cap: float = math.inf,
+) -> _Array:
+    """Vectorised offsets ``R`` with ``H(t0 + R) - H(t0) = e``.
+
+    Returns ``cap - t0`` where there is no event before a finite ``cap``.
+    """
+    return _forward_offsets(hazard, coef, t0, e, cap)
+
+
+def _forward_offsets(  # noqa: PLR0913  # regime selection and counter are test hooks
     hazard: _Hazard,
     coef: Coefficients,
     t0: ArrayLike,
@@ -660,6 +674,8 @@ def forward_offsets(  # noqa: PLR0913  # method and counts are the regime test h
     """Vectorised offsets ``R`` with ``H(t0 + R) - H(t0) = e``.
 
     Returns ``cap - t0`` where there is no event before a finite ``cap``.
+    ``method`` selects the root-finding regime and ``counts``, when given,
+    accumulates how many roots each regime solved.
     """
     a, b = np.broadcast_arrays(
         np.asarray(t0, dtype=np.float64), np.asarray(e, dtype=np.float64)
@@ -699,7 +715,18 @@ def backward_offsets(
     return out.reshape(a.shape)
 
 
-def forward_time(  # noqa: PLR0913  # method and counts are the regime test hooks
+def forward_time(
+    hazard: _Hazard,
+    coef: Coefficients,
+    start: float,
+    e: float,
+    cap: float,
+) -> float:
+    """Scalar ``min(start + R, cap)``; no numpy on the closed-form path."""
+    return _forward_time(hazard, coef, start, e, cap)
+
+
+def _forward_time(  # noqa: PLR0913  # regime selection and counter are test hooks
     hazard: _Hazard,
     coef: Coefficients,
     start: float,
@@ -709,7 +736,11 @@ def forward_time(  # noqa: PLR0913  # method and counts are the regime test hook
     method: Method = "gated",
     counts: RegimeCounts | None = None,
 ) -> float:
-    """Scalar ``min(start + R, cap)``; no numpy on the closed-form path."""
+    """Scalar ``min(start + R, cap)``; no numpy on the closed-form path.
+
+    ``method`` selects the root-finding regime and ``counts``, when given,
+    accumulates how many roots each regime solved.
+    """
     if not (math.isfinite(e) and e >= 0.0):
         msg = "e must be non-negative and finite"
         raise ValueError(msg)
