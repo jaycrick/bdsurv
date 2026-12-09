@@ -27,7 +27,7 @@ cubic-d0       ``CubicHazard(.1, .05, .01, 0)``                    (same three)
 
 The polynomial families compare three inversions of the same function:
 ``hazard-brent`` is the Brent path (the polynomial wrapped in ``_BrentOnly``),
-``closed-forced`` is ``bdsurv._polyroots.forward_offsets`` with ``method="closed"``
+``closed-forced`` is ``bdsurv._polyroots._forward_offsets`` with ``method="closed"``
 (Cardano/Ferrari plus two Newton steps in every element, no gate) and
 ``closed-gated`` is the default gated closed form (Newton from the quadratic
 truncation when the nonlinearity is small, else Cardano/Ferrari; see
@@ -41,7 +41,7 @@ All parameters are non-negative on ``[0, inf)``.
     ``full_batch`` of a closed path (and of any family with ``n_alive > 1``) draws
     ``E`` with ``root_rng(SEED, "dynamics")``, divides by ``n_alive`` and inverts
     with the path's method, capped at ``T`` (``inf`` where there is no event);
-    ``individual`` loops ``forward_time`` (gated) or ``_polyroots.forward_time``
+    ``individual`` loops ``forward_time`` (gated) or ``_polyroots._forward_time``
     (forced).
     Other families have ``n_alive = 1``.  Only ``invert``, ``individual`` and
     ``full_batch`` are run for ``n_alive > 1`` and for the closed paths (the other
@@ -560,7 +560,7 @@ def _closed_invert(
         if math.isfinite(cap):
             return obj._forward_offsets_capped(t0, e, cap)  # noqa: SLF001
         return obj.forward_offsets(t0, e)
-    return _polyroots.forward_offsets(
+    return _polyroots._forward_offsets(  # noqa: SLF001
         obj,
         obj._coefficients(),  # noqa: SLF001
         t0,
@@ -575,7 +575,7 @@ def _closed_time(obj: Any, s: float, d: float, method: str) -> float:
     if method == "gated":
         return obj.forward_time(s, d, T)
     coef = obj._coefficients()  # noqa: SLF001
-    return _polyroots.forward_time(obj, coef, s, d, T, method=method)
+    return _polyroots._forward_time(obj, coef, s, d, T, method=method)  # noqa: SLF001
 
 
 def _closed_full(obj: Any, b: Batch, n_alive: int, method: str) -> np.ndarray:

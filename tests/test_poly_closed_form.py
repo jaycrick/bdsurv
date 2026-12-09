@@ -65,7 +65,7 @@ def _fo(
         return h.forward_offsets(t0, e)  # pyright: ignore[reportArgumentType]
     if not math.isfinite(cap) and not h.nonnegative_on_half_line:
         h.forward_offsets(t0, e)  # pyright: ignore[reportArgumentType]
-    return _polyroots.forward_offsets(
+    return _polyroots._forward_offsets(  # pyright: ignore[reportPrivateUsage]
         h,
         _coef(h),
         t0,  # pyright: ignore[reportArgumentType]
@@ -112,7 +112,7 @@ def _ft(
     """Default ``forward_time``; ``_polyroots`` if forced."""
     if _method == "gated" and _counts is None:
         return h.forward_time(start, e, cap)
-    return _polyroots.forward_time(
+    return _polyroots._forward_time(  # pyright: ignore[reportPrivateUsage]
         h, _coef(h), start, e, cap, method=_method, counts=_counts
     )
 
