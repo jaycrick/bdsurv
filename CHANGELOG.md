@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-17
+
+### Changed
+
+- bdsurv and bdpinf share version numbers; this release accompanies bdpinf 0.13.0 and leaves the public API unchanged.
+- The `method` and `counts` test hooks of the private `_polyroots` root finders are in separate private functions.
+
 ## [0.12.0] - 2026-12-08
 
 ### Changed
