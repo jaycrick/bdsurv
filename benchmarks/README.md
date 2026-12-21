@@ -172,7 +172,7 @@ SHARDS=400 REPLICATES=200 scripts/bench_method_comparison.slurm submit
 one CPU each) and a merge job that depends on the whole array.
 Shards go to `benchmarks/_shards/` (git-ignored), logs to `logs/`, and the merged
 files to `benchmarks/data/`.
-Set the Slurm account for your allocation with `sbatch --account=<project>`.
+The Slurm account and job e-mail come from the git-ignored `hpc.env` at the repo root (copy `hpc.env.example`), which `scripts/hpc_sbatch` reads.
 The 100-replicate cluster run on the 18 by 21 grid up to `mu` = 20 took 17 CPU-hours (the
 worst cell, `mu` = 20 at `T` = 100, is about 100 s per splitting run), and the busiest of
 200 tasks took under half an hour, so the script now defaults to 100 tasks.

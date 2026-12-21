@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Submit a Slurm job with this machine's account and job e-mail settings.
+#
+# The settings live in hpc.env at the repo root, which is gitignored:
+# copy hpc.env.example to hpc.env and fill it in.
+# sbatch reads SBATCH_ACCOUNT from the environment.
+# Job e-mail has no sbatch environment variable, so HPC_MAIL_USER and
+# HPC_MAIL_TYPE are passed here as --mail-user and --mail-type.
+#
+# Usage (from the repo root, on the login node):
+#   scripts/hpc_sbatch [sbatch options] scripts/<job>.slurm [job arguments]
+# HPC_ENV=/path/to/file names another settings file.
+
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+env_file="${HPC_ENV:-${root}/hpc.env}"
+if [[ ! -f "${env_file}" ]]; then
+  echo "hpc_sbatch: ${env_file} not found; copy hpc.env.example to hpc.env and set SBATCH_ACCOUNT" >&2
+  exit 1
+fi
+set -a
+# shellcheck source=/dev/null
+source "${env_file}"
+set +a
+if [[ -z "${SBATCH_ACCOUNT:-}" ]]; then
+  echo "hpc_sbatch: set SBATCH_ACCOUNT in ${env_file}" >&2
+  exit 1
+fi
+mail=()
+if [[ -n "${HPC_MAIL_USER:-}" ]]; then
+  mail=(--mail-user="${HPC_MAIL_USER}" --mail-type="${HPC_MAIL_TYPE:-FAIL}")
+fi
+exec sbatch ${mail[@]+"${mail[@]}"} "$@"

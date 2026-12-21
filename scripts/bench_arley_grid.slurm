@@ -10,7 +10,9 @@
 # second job, dependent on the whole array, merges the shards into
 # benchmarks/data/arley_grid*.csv (committed, and read by the notebook).
 #
-# Usage (from the repo root, on an HPC login node):
+# Usage (from the repo root, on an HPC login node, with hpc.env set up as in
+# hpc.env.example; `submit` and `resubmit` call scripts/hpc_sbatch, which
+# reads the Slurm account and job e-mail from hpc.env):
 #   scripts/bench_arley_grid.slurm submit
 #   scripts/bench_arley_grid.slurm resubmit   # re-run only tasks with no output
 #
@@ -77,8 +79,8 @@ if [[ "${1:-}" == "submit" || "${1:-}" == "resubmit" ]]; then
         echo "Resubmitting array tasks: ${array}"
     fi
     export SHARDS REPLICATES BLOCK_SIZE UNIT_SECONDS MEM
-    array_id=$(sbatch --parsable --array="${array}" --mem-per-cpu="${MEM}" "$0")
-    sbatch --dependency=afterok:"${array_id}" --time=00:20:00 \
+    array_id=$(scripts/hpc_sbatch --parsable --array="${array}" --mem-per-cpu="${MEM}" "$0")
+    scripts/hpc_sbatch --dependency=afterok:"${array_id}" --time=00:20:00 \
         --job-name=bench-arley-grid-merge \
         --output=logs/slurm-bench-arley-grid-merge-%j-%N.log \
         --wrap="cd ${SLURM_SUBMIT_DIR:-$(pwd)} && uv run --frozen --no-sync --no-dev python scripts/bench_arley_comparison.py --grid --replicates ${REPLICATES} --block-size ${BLOCK_SIZE} --shards-dir ${SHARDS_DIR} --merge"
