@@ -61,3 +61,6 @@ logs/*
 
 # Figures exported by the benchmark notebooks
 figures/
+
+# Machine-specific Slurm settings (account, job e-mail); see hpc.env.example.
+hpc.env

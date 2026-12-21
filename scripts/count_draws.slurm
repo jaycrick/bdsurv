@@ -13,7 +13,9 @@
 # benchmarks/data/draws.csv (committed).  It does not depend on the timed jobs, so
 # submit it at the same time.
 #
-# Usage (from the repo root, on an HPC login node):
+# Usage (from the repo root, on an HPC login node, with hpc.env set up as in
+# hpc.env.example; `submit` and `resubmit` call scripts/hpc_sbatch, which
+# reads the Slurm account and job e-mail from hpc.env):
 #   scripts/count_draws.slurm submit
 #   scripts/count_draws.slurm resubmit    # re-run only tasks with no output
 #   SHARDS=500 REPLICATES=100 scripts/count_draws.slurm submit
@@ -72,8 +74,8 @@ if [[ "${1:-}" == "submit" || "${1:-}" == "resubmit" ]]; then
         echo "Resubmitting array tasks: ${array}"
     fi
     export SHARDS REPLICATES MEM
-    array_id=$(sbatch --parsable --array="${array}" --mem-per-cpu="${MEM}" "$0")
-    sbatch --dependency=afterok:"${array_id}" --time=00:20:00 \
+    array_id=$(scripts/hpc_sbatch --parsable --array="${array}" --mem-per-cpu="${MEM}" "$0")
+    scripts/hpc_sbatch --dependency=afterok:"${array_id}" --time=00:20:00 \
         --job-name=count-draws-merge \
         --output=logs/slurm-count-draws-merge-%j-%N.log \
         --wrap="cd ${SLURM_SUBMIT_DIR:-$(pwd)} && uv run --frozen --no-sync --no-dev python scripts/count_draws.py --shards-dir ${SHARDS_DIR} --merge"
